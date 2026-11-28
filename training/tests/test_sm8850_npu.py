@@ -15,7 +15,7 @@ from ir_training.eval import qualcomm_npu as device
 from ir_training.export import qualcomm_npu as npu
 
 
-def graph_bytes(signatures, cpu=()):
+def graph_bytes(signatures, cpu=(), cache_names=(), edit_prefill=None):
     flatbuffers = pytest.importorskip("flatbuffers")
     s = pytest.importorskip("ai_edge_litert.schema_py_generated")
     model = s.ModelT()
@@ -32,6 +32,20 @@ def graph_bytes(signatures, cpu=()):
         op.opcodeIndex = int(name in cpu)
         graph.operators = [op]
         sig.signatureKey, sig.subgraphIndex = name.encode(), i
+        sig.inputs, graph.tensors = [], []
+        for key in cache_names:
+            port, tensor = s.TensorMapT(), s.TensorT()
+            port.name, port.tensorIndex = key.encode(), len(graph.tensors)
+            tensor.name = port.name
+            tensor.shape = [1, 1, 4, 128]
+            tensor.type = s.TensorType.INT16
+            tensor.quantization = s.QuantizationParametersT()
+            tensor.quantization.scale, tensor.quantization.zeroPoint = [0.001], [0]
+            if name == "prefill_128" and edit_prefill:
+                edit_prefill(key, tensor)
+            sig.inputs.append(port)
+            graph.tensors.append(tensor)
+        graph.inputs = list(range(len(graph.tensors)))
         model.subgraphs.append(graph)
         model.signatureDefs.append(sig)
     builder = flatbuffers.Builder(1024)
@@ -39,7 +53,9 @@ def graph_bytes(signatures, cpu=()):
     return bytes(builder.Output())
 
 
-def package(tmp_path, profile="e2b", *, cpu=(), omit=None, drafter=False, capacity=128):
+def package(
+    tmp_path, profile="e2b", *, cpu=(), omit=None, drafter=False, capacity=128, edit_prefill=None
+):
     lm = pytest.importorskip("litert_lm_builder")
     from litert_lm_builder.runtime.proto import executor_metadata_pb2
 
@@ -78,8 +94,12 @@ def package(tmp_path, profile="e2b", *, cpu=(), omit=None, drafter=False, capaci
             ]
         )
         graph = tmp_path / f"{name}.tflite"
+        cache_names = (
+            [b.decode_input_name for b in executor.llm_executor_metadata.state_buffers]
+            if name == npu.TARGET else []
+        )
         graph.write_bytes(
-            graph_bytes([sig for sig in signatures if sig != omit], cpu=cpu)
+            graph_bytes([sig for sig in signatures if sig != omit], cpu, cache_names, edit_prefill)
         )
         builder.add_tflite_model(str(graph), lm.TfLiteModelType(name))
     path = tmp_path / npu.PACKAGE
@@ -93,6 +113,42 @@ def test_packaged_dispatch_both_profiles(tmp_path, profile):
     audit = npu.inspect_npu_package(package(tmp_path, profile), profile)
     assert audit["dispatch_ops_per_signature"] == {"decode": 1, "prefill_128": 1}
     assert (npu.PER_LAYER in audit["sections"]) == (profile == "e2b")
+
+
+@pytest.mark.parametrize(("profile", "key"), [("270m", "kv_cache_k_17"), ("e2b", "kv_cache_k_14")])
+@pytest.mark.parametrize("mismatch", ["type", "scale", "zero_point", "shape"])
+def test_package_rejects_incompatible_shared_cache(tmp_path, profile, key, mismatch):
+    schema = pytest.importorskip("ai_edge_litert.schema_py_generated")
+
+    def change(name, tensor):
+        if name == key:
+            if mismatch == "type":
+                tensor.type = schema.TensorType.FLOAT32
+                tensor.quantization = None
+            elif mismatch == "scale":
+                tensor.quantization.scale = [0.01]
+            elif mismatch == "zero_point":
+                tensor.quantization.zeroPoint = [1]
+            else:
+                tensor.shape = [1, 1, 128, 4]
+
+    with pytest.raises(ValueError, match=f"Incompatible shared KV cache {key} "):
+        npu.inspect_npu_package(package(tmp_path, profile, edit_prefill=change), profile)
+
+
+def test_cache_check_accepts_an_unused_input_omitted_from_prefill():
+    schema = pytest.importorskip("ai_edge_litert.schema_py_generated")
+    flatbuffers = pytest.importorskip("flatbuffers")
+    keys = ("kv_cache_k_0", "kv_cache_v_0")
+    blob = graph_bytes(["prefill_128", "decode"], cache_names=keys)
+    model = schema.ModelT.InitFromObj(schema.Model.GetRootAsModel(blob, 0))
+    model.signatureDefs[0].inputs.pop()
+    model.subgraphs[0].inputs = [0]
+    builder = flatbuffers.Builder(1024)
+    builder.Finish(model.Pack(builder), file_identifier=b"TFL3")
+    graph = schema.Model.GetRootAsModel(builder.Output(), 0)
+    npu._check_shared_cache_inputs(graph, stage="Quantized graph before Qualcomm compilation")
+    npu._check_shared_cache_inputs(graph, stage="Compiled SM8850 graph", expected_kv=set(keys))
 
 
 @pytest.mark.parametrize(

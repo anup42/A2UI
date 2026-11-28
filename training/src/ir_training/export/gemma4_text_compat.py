@@ -242,11 +242,13 @@ def _standalone_split_classes(base: Any) -> tuple[type, type]:
             inputs = self.adapt_inputs(embeddings, pos_emb, mask, kv_cache)
             inputs["per_layer_inputs"] = per_layer_embeddings
             inputs["past_key_values"] = inputs["past_key_values"].insert_dummy_cache_layers(config)
-            output = self.model.model(**inputs, **self.attention_kwargs())
+            # Decode through the checkpoint's causal LM, including its final logit soft cap.
+            module = self.model if self.emit_logits else self.model.model
+            output = module(**inputs, **self.attention_kwargs())
             cache = output.past_key_values.remove_dummy_cache_layers(config)
             result = self.post_process_kv_cache(cache)
             if self.emit_logits:
-                result["logits"] = self.model.lm_head(output.last_hidden_state)
+                result["logits"] = output.logits
             return result
 
     class TextPrefill(TextSplitCache, base.LiteRTSplitCacheExportableModuleForDecoderOnlyLMPrefill):

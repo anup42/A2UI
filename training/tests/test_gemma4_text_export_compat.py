@@ -233,6 +233,7 @@ def test_real_tiny_standalone_forward_uses_final_norm_head_and_both_embeddings(
         hidden_size_per_layer_input=4,
         layer_types=["full_attention", "full_attention"],
         num_kv_shared_layers=1,
+        final_logit_softcapping=0.25,
     )
     torch.manual_seed(7)
     model = transformers.AutoModelForCausalLM.from_config(config).eval()
@@ -336,7 +337,9 @@ def test_real_tiny_standalone_forward_uses_final_norm_head_and_both_embeddings(
             ))
             assert set(prefill(model, options).forward(embeddings, per_layer, None, None, Cache())) == {"kv_slice"}
             split_output = decode(model, options).forward(embeddings, per_layer, None, None, Cache())
-            torch.testing.assert_close(split_output["logits"], expected_logits)
+            checkpoint_logits = model(input_ids=token_ids, use_cache=False).logits
+            assert not torch.allclose(checkpoint_logits, expected_logits)
+            torch.testing.assert_close(split_output["logits"], checkpoint_logits)
     finally:
         for hook in hooks:
             hook.remove()

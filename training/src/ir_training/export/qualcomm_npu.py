@@ -292,6 +292,49 @@ def _dispatch_signatures(graph, schema) -> dict[str, int]:
     return signatures
 
 
+def _check_shared_cache_inputs(
+    graph, *, stage: str, expected_kv: set[str] | None = None
+) -> None:
+    """The Android executor binds the same KV storage to prefill and decode."""
+    contracts = {}
+    for i in range(graph.SignatureDefsLength()):
+        sig = graph.SignatureDefs(i)
+        name = sig.SignatureKey().decode()
+        if name not in {"prefill_128", "decode"}:
+            continue
+        subgraph = graph.Subgraphs(sig.SubgraphIndex())
+        inputs = {}
+        for j in range(sig.InputsLength()):
+            port = sig.Inputs(j)
+            key = port.Name().decode()
+            if not key.startswith("kv_cache_"):
+                continue
+            if key in inputs:
+                raise ValueError(f"{stage}: duplicate KV cache input {name}/{key}")
+            tensor = subgraph.Tensors(port.TensorIndex())
+            quant = tensor.Quantization()
+            inputs[key] = (
+                tensor.Type(),
+                tuple(tensor.Shape(k) for k in range(tensor.ShapeLength())),
+                tuple(quant.Scale(k) for k in range(quant.ScaleLength())) if quant else (),
+                tuple(quant.ZeroPoint(k) for k in range(quant.ZeroPointLength())) if quant else (),
+                quant.QuantizedDimension() if quant and quant.ScaleLength() > 1 else None,
+            )
+        contracts[name] = inputs
+    if not contracts.get("decode") or "prefill_128" not in contracts:
+        raise ValueError(f"{stage}: missing split-cache decode inputs or prefill signature")
+    if expected_kv is not None and contracts["decode"].keys() != expected_kv:
+        raise ValueError(f"{stage}: decode KV cache inputs differ from executor metadata")
+    # Some prefill signatures omit unused cache inputs. Every exposed input
+    # still needs compatible storage, even when no dispatch op consumes it.
+    for key, contract in contracts["prefill_128"].items():
+        if contract != contracts["decode"].get(key):
+            raise ValueError(
+                f"{stage}: Incompatible shared KV cache {key} in prefill_128 and decode "
+                "(element type, shape or quantization differs)"
+            )
+
+
 def inspect_npu_package(path: Path, profile: str) -> dict:
     from ai_edge_litert import schema_py_generated as schema
     from litert_lm_builder.runtime.proto import executor_metadata_pb2
@@ -350,6 +393,9 @@ def inspect_npu_package(path: Path, profile: str) -> dict:
                 graph = schema.Model.GetRootAsModel(view, 0)
                 if name == TARGET:
                     signatures = _dispatch_signatures(graph, schema)
+                    _check_shared_cache_inputs(
+                        graph, stage="Compiled SM8850 graph", expected_kv=expected_kv
+                    )
                 else:
                     expected = {
                         signature
@@ -396,7 +442,9 @@ def _quantize_sections(*, input_litertlm, output_litertlm, **settings):
             main.open("rb") as stream,
             mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as mapped,
         ):
-            _check_static_quantization(schema.Model.GetRootAsModel(mapped, 0), schema)
+            graph = schema.Model.GetRootAsModel(mapped, 0)
+            _check_static_quantization(graph, schema)
+            _check_shared_cache_inputs(graph, stage="Quantized graph before Qualcomm compilation")
         builder = litert_lm_builder.LitertLmFileBuilder.from_toml_file(str(manifest))
         with Path(output_litertlm).open("wb") as output:
             builder.build(output)
