@@ -11,6 +11,7 @@ import com.google.gson.JsonPrimitive
 import com.samsung.genuicraft.inference.InferenceBackend
 import com.samsung.genuicraft.inference.InferenceBackendFactory
 import com.samsung.genuicraft.inference.LocalServerBackend
+import com.samsung.genuicraft.inference.liteRtStage3OutputTokens
 import com.samsung.genuicraft.mcp.McpClient
 import com.samsung.genuicraft.mcp.McpLlmRouter
 import com.samsung.genuicraft.mcp.McpResponseFormatter
@@ -209,7 +210,8 @@ class GenUiStagePipeline(private val appContext: Context) {
     ): Int {
         return when (provider) {
             InferenceBackendSettings.Provider.LOCAL_SERVER -> LOCAL_SERVER_STAGE3_MAX_OUTPUT_TOKENS
-            InferenceBackendSettings.Provider.ON_DEVICE_LITERT -> ON_DEVICE_STAGE3_MAX_OUTPUT_TOKENS
+            InferenceBackendSettings.Provider.ON_DEVICE_LITERT ->
+                liteRtStage3OutputTokens(InferenceBackendSettings.getOnDeviceAccelerator(appContext))
             InferenceBackendSettings.Provider.GEMINI ->
                 if (model.trim().lowercase().startsWith("gemma-")) {
                     GEMMA_STAGE3_MAX_OUTPUT_TOKENS
@@ -3396,7 +3398,6 @@ class GenUiStagePipeline(private val appContext: Context) {
         const val STAGE2_MAX_OUTPUT_TOKENS = 4096
         const val STAGE3_MAX_OUTPUT_TOKENS = 8192
         const val GEMMA_STAGE3_MAX_OUTPUT_TOKENS = 4096
-        const val ON_DEVICE_STAGE3_MAX_OUTPUT_TOKENS = 3072
         const val ON_DEVICE_STAGE3_REPAIR_ATTEMPTS = 2
         const val TRAINED_STREAM_UPDATE_MIN_INTERVAL_MS = 75L
         const val REPAIR_SOURCE_CONTEXT_MAX_CHARS = 6000

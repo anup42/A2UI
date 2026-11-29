@@ -133,6 +133,9 @@ class OnDeviceLitertBackend(
     }
 }
 
+internal fun liteRtStage3OutputTokens(accelerator: InferenceBackendSettings.Accelerator): Int =
+    if (accelerator == InferenceBackendSettings.Accelerator.NPU) 4_000 else 3_072
+
 /** Compatibility delegates retained for existing app policy tests and callers. */
 internal fun liteRtMtpEnabledForBackend(backendName: String, requested: Boolean): Boolean =
     LiteRtModelPolicy.mtpEnabledForBackend(backendName, requested)

@@ -9,6 +9,14 @@ import org.junit.Test
 class OnDeviceLitertBackendPolicyTest {
 
     @Test
+    fun `Stage 3 allows 4000 new tokens on NPU`() {
+        for (accelerator in InferenceBackendSettings.Accelerator.entries) {
+            val expected = if (accelerator == InferenceBackendSettings.Accelerator.NPU) 4_000 else 3_072
+            assertEquals(expected, liteRtStage3OutputTokens(accelerator))
+        }
+    }
+
+    @Test
     fun `MTP opt out and non GPU backends disable the drafter`() {
         assertTrue(liteRtMtpEnabledForBackend("GPU", requested = true))
         assertFalse(liteRtMtpEnabledForBackend("GPU", requested = false))
