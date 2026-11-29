@@ -205,6 +205,12 @@ def test_package_rejects_unusable_or_speculative_graph(tmp_path, kwargs, error):
         npu.inspect_npu_package(package(tmp_path, **kwargs), "e2b")
 
 
+def smoke_outputs(requests):
+    return {r["id"]: {"prompt_sha256": npu.qualcomm_parity.ids_hash(r), "token_ids": [1, 2],
+                      "stop": "closed", "text": "<a2ui>test</a2ui>", "raw_valid": True, "v5_4": 91.0}
+            for r in requests if r["id"] in npu.qualcomm_parity.QUALITY_IDS}
+
+
 def test_export_receipt_and_request_tampering(tmp_path):
     path = package(tmp_path, "270m")
     requests = [
@@ -219,10 +225,11 @@ def test_export_receipt_and_request_tampering(tmp_path):
     logits = [np.arange(5.0), np.arange(5.0)[::-1]]
     for stage in ("checkpoint", "float_split", "w8a16_split"):
         npu.qualcomm_parity.compare_logits(stage, logits, logits, trace)
+        trace.setdefault("quality", {})[stage] = smoke_outputs(requests)
     (tmp_path / npu.PARITY).write_text(json.dumps(trace))
     receipt = dict(
         npu.inspect_npu_package(path, "270m"),
-        format="a2ui-sm8850-npu-v2",
+        format="a2ui-sm8850-npu-v3",
         profile="270m",
         soc="SM8850",
         mtp=False,
@@ -260,7 +267,10 @@ def test_converter_routes_float_main_and_w8_lookups_then_restores_hooks(
         return config.quantization_recipe
 
     hooks = SimpleNamespace(calib_func=lambda **kwargs: kwargs, quant_func=object())
-    lib = SimpleNamespace(export_embedder_model=lookup, export_additional_models=lookup)
+    model = object()
+    lib = SimpleNamespace(export_embedder_model=lookup, export_additional_models=lookup,
+                          load_model=lambda: SimpleNamespace(model=model))
+    prepared = []
     calls = []
 
     def export(**kwargs):
@@ -270,7 +280,8 @@ def test_converter_routes_float_main_and_w8_lookups_then_restores_hooks(
         assert lib.export_embedder_model(None, config, None) == "dynamic_wi8_afp32"
         assert lib.export_additional_models(None, config, None) == "dynamic_wi8_afp32"
         assert config.quantization_recipe == ""
-        assert hooks.calib_func() == {"enable_formatting": False}
+        assert hooks.calib_func.func is npu._calibrate_answers
+        assert lib.load_model().model is model and prepared == [model]
         assert hooks.quant_func.func is npu._quantize_sections
         assert hooks.quant_func.keywords == {"cache_length": 1024, "verify_stage": verify_stage}
         raise RuntimeError("compiler fixture failure")
@@ -295,7 +306,7 @@ def test_converter_routes_float_main_and_w8_lookups_then_restores_hooks(
 
     with pytest.raises(RuntimeError, match="compiler fixture"):
         npu._convert(
-            profile, tmp_path, tmp_path, 1024, [{"text": "rendered training prompt"}], verify_stage
+            profile, tmp_path, tmp_path, 1024, [{"text": "rendered training prompt"}], verify_stage, prepared.append
         )
     assert (
         lib.export_embedder_model is lookup and lib.export_additional_models is lookup
@@ -309,7 +320,10 @@ def test_converter_routes_float_main_and_w8_lookups_then_restores_hooks(
         and opts["split_cache"]
         and opts["externalize_embedder"]
     )
-    assert opts["max_calibration_decode_steps"] == 32
+    assert opts["max_calibration_decode_steps"] == 128 and opts["use_v2"] is False
+    assert opts["use_float_input_output_normalizer"] == (profile == "270m")
+    if profile == "e2b":
+        assert not any(opts[k] for k in ("fuse_gate_up", "fuse_qkv", "use_swiglu_composite", "use_qkv_norm_rope_composite"))
     assert (
         not opts["enable_gpu_dynamic_cache"] and not opts["enable_gpu_dynamic_prefill"]
     )
@@ -401,7 +415,7 @@ def test_calibration_uses_distinct_train_sources_and_refuses_holdout(tmp_path):
             "response_text": f"Source {key}",
             "messages": [
                 {"role": "user", "content": f"Source {key}"},
-                {"role": "assistant", "content": "target must stay out"},
+                {"role": "assistant", "content": "<a2ui>trained answer</a2ui>"},
             ],
         }
 
@@ -413,14 +427,14 @@ def test_calibration_uses_distinct_train_sources_and_refuses_holdout(tmp_path):
     manifest = {"splits": {"train": {"output_sha256": npu.file_sha256(train)}}}
 
     def format_example(record, *, tokenizer, include_assistant):
-        assert include_assistant is False
-        return record["messages"][0]["content"]
+        suffix = record["messages"][1]["content"] + "<eos>" if include_assistant else ""
+        return record["messages"][0]["content"] + suffix
 
     adapter = SimpleNamespace(format_example=format_example)
 
     def tokenize(text, *, add_special_tokens):
         assert not add_special_tokens
-        return {"input_ids": [2, 3]}
+        return {"input_ids": list(text.encode())}
 
     def calibrate():
         return npu.training_calibration(
@@ -438,7 +452,8 @@ def test_calibration_uses_distinct_train_sources_and_refuses_holdout(tmp_path):
     prompts, proof = calibrate()
     assert (prompts, proof) == calibrate()
     assert len(set(proof["sample_ids"])) == 32
-    assert prompts == [{"text": f"Source {item}"} for item in proof["sample_ids"]]
+    assert prompts == [{"text": f"Source {item}", "input_ids": list(f"Source {item}".encode()),
+                        "answer_ids": list(b"<a2ui>trained answer</a2ui><eos>")} for item in proof["sample_ids"]]
     write_jsonl(train, [row("golden35")] + inputs)
     with pytest.raises(ValueError, match="preparation receipt"):
         calibrate()
@@ -465,6 +480,8 @@ def test_wrong_soc_stops_before_transfer(monkeypatch, tmp_path):
 def test_export_publishes_bound_scoring_manifest_atomically(
     tmp_path, monkeypatch, changed_manifest
 ):
+    from ir_training.export import qualcomm_qat
+
     checkpoint = tmp_path / "trained"
     checkpoint.mkdir()
     prepared = tmp_path / "prepared"
@@ -507,12 +524,23 @@ def test_export_publishes_bound_scoring_manifest_atomically(
         lambda d: npu.VERSIONS.get(d) or installed_version(d),
     )
     monkeypatch.setattr(npu, "checkpoint_binding", lambda *args: (config, {}))
+    monkeypatch.setattr(qualcomm_qat, "bind_qat_model", lambda *args: (lambda model: None, {}))
     monkeypatch.setattr(npu, "prepare_requests", lambda *args: (requests, [], limits))
     logits = [np.arange(7.0), np.arange(7.0)[::-1]]
-    monkeypatch.setattr(npu.qualcomm_parity, "checkpoint_logits", lambda *args: logits)
+    def reference_checks(_checkpoint, prepare_model, probe, trace, *args):
+        npu.qualcomm_parity.compare_logits("checkpoint", logits, logits, trace)
+        trace["quality"] = {"checkpoint": smoke_outputs(requests)}
+        return logits, None, []
+
+    def record_quality(stage, trace, *args):
+        trace["quality"][stage] = smoke_outputs(requests)
+
+    monkeypatch.setattr(npu.qualcomm_parity, "reference_checks", reference_checks)
+    monkeypatch.setattr(npu.qualcomm_parity, "record_quality", record_quality)
+    monkeypatch.setattr(npu.qualcomm_parity, "load_split", lambda *args: object())
     monkeypatch.setattr(npu.qualcomm_parity, "split_logits", lambda *args: logits)
 
-    def convert(profile, source, work, cache_length, calibration, verify_stage):
+    def convert(profile, source, work, cache_length, calibration, verify_stage, prepare_model):
         verify_stage("float_split", {})
         verify_stage("w8a16_split", {})
         package(work, profile, capacity=cache_length)

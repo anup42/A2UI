@@ -23,6 +23,10 @@ def main():
         help="Use a relocated copy of the bound training config",
     )
     export.add_argument("--cache-length", type=int, default=8192)
+    export.add_argument("--retained-export-report", type=Path,
+                        help="E2B retained GPU export receipt, beside its signed-off LiteRT-LM")
+    export.add_argument("--mobile-qparams", type=Path,
+                        help="Relocated E2B mobile_qparams.json beside its scale storage")
     export.add_argument("--output-dir", type=Path, required=True)
     test = actions.add_parser(
         "bixby50", help="Greedy native Android NPU evaluation, MTP off"
@@ -43,7 +47,8 @@ def main():
             )
             config = Path(read_json(args.checkpoint / receipt)[field])
         result = export_checkpoint(
-            args.profile, args.checkpoint, config, args.output_dir, args.cache_length
+            args.profile, args.checkpoint, config, args.output_dir, args.cache_length,
+            args.retained_export_report, args.mobile_qparams,
         )
     else:
         from ir_training.eval.qualcomm_npu import test_on_device

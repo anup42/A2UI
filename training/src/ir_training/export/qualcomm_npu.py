@@ -44,6 +44,7 @@ REQUESTS = "bixby50_requests.jsonl"
 SPLIT = "bixby50.jsonl"
 PARITY = "checkpoint_parity.json"
 OUTPUT_TOKENS = 4000
+CALIBRATION_STEPS = 128
 QAIRT_BUILD = "2.50.0.260828"
 VERSIONS = {
     "litert-torch": NPU_LITERT_TORCH_VERSION,
@@ -174,17 +175,59 @@ def training_calibration(
         prompt = adapter.format_example(
             row, tokenizer=tokenizer, include_assistant=False
         )
-        if (
-            len(tokenizer(prompt, add_special_tokens=False)["input_ids"]) + 32
-            > cache_length
-        ):
-            raise ValueError("Calibration prompt exceeds the static context budget")
-        prompts.append({"text": prompt})
+        ids = list(tokenizer(prompt, add_special_tokens=False)["input_ids"])
+        full = adapter.format_example(row, tokenizer=tokenizer, include_assistant=True)
+        if not full.startswith(prompt):
+            raise ValueError("Calibration prompt differs from the supervised training template")
+        # SFT tokenizes the formatted assistant suffix separately, including its end-of-turn marker.
+        answer_ids = list(tokenizer(full[len(prompt):], add_special_tokens=False)["input_ids"])
+        if not ids or not answer_ids or len(ids) + len(answer_ids) > cache_length:
+            raise ValueError("Supervised calibration sequence does not fit or align with the training prompt")
+        prompts.append({"text": prompt, "input_ids": ids, "answer_ids": answer_ids})
     return prompts, {
         "train_sha256": digest,
         "sample_ids": [row["id"] for row in sample],
-        "decode_steps": 32,
+        "decode_steps_per_window": CALIBRATION_STEPS,
+        "windows": "teacher_forced_opening_and_tail",
     }
+
+
+def _calibrate_answers(original, calibration, *args, **kwargs):
+    """Profile real training continuations including late rows, links and closing tags."""
+    import numpy as np
+    from litert_torch.generative.export_hf.experimental.calib import sampling_executor
+
+    pending = {row["text"]: row for row in calibration}
+    if len(pending) != len(calibration):
+        raise ValueError("Duplicate formatted training prompt during calibration")
+
+    def sample(executor, request, max_sample_step):
+        row = pending.pop(request)
+        answer = row["answer_ids"]
+        width = min(max_sample_step, len(answer))
+        for start in dict.fromkeys((0, max(width, len(answer) - width))):
+            if start >= len(answer):
+                continue
+            state = executor.init_decode_state(request)
+            if state.token_ids.tolist() != [row["input_ids"]]:
+                raise ValueError("Calibration executor token IDs differ from training")
+            ids = row["input_ids"] + answer[:start]
+            state.token_ids = np.asarray([ids], dtype=np.int32)
+            state.num_input_tokens = len(ids)
+            state = executor.prefill_embeds(state)
+            while not state.generate:
+                state = executor.prefill_chunk(state)
+            for token in answer[start:start + width]:
+                state = executor.decode_step(state, token_ids_override=np.asarray([[token]], dtype=np.int32))
+                state.logits = None  # Each vocabulary distribution is needed only for this step.
+            del state
+        return ["calibrated supervised continuation"]
+
+    with patch.object(sampling_executor.Executor, "sample_text", sample):
+        result = original(*args, enable_formatting=False, **kwargs)
+    if pending:
+        raise ValueError("Static calibration did not visit every selected training source")
+    return result
 
 
 def prepare_requests(profile: str, checkpoint: Path, config: dict, cache_length: int):
@@ -550,6 +593,7 @@ def _convert(
     cache_length: int,
     calibration: list[dict],
     verify_stage,
+    prepare_model,
 ):
     from litert_torch.generative.export_hf import export, export_utils
     from litert_torch.generative.export_hf.core import export_lib
@@ -569,13 +613,21 @@ def _convert(
 
     options = {}
     calib_dir = work / "calibration_inputs"
-    write_jsonl(calib_dir / "train.jsonl", calibration)
+    write_jsonl(calib_dir / "train.jsonl", ({"text": r["text"]} for r in calibration))
+    original_load = export_lib.load_model
+
+    def load_qat_model(*args, **kwargs):
+        artifacts = original_load(*args, **kwargs)
+        prepare_model(artifacts.model)
+        return artifacts
+
     with contextlib.ExitStack() as stack:
+        stack.enter_context(patch.object(export_lib, "load_model", load_qat_model))
         stack.enter_context(
             patch.object(
                 export_utils,
                 "calib_func",
-                functools.partial(export_utils.calib_func, enable_formatting=False),
+                functools.partial(_calibrate_answers, export_utils.calib_func, calibration),
             )
         )
         stack.enter_context(
@@ -587,6 +639,9 @@ def _convert(
         if profile == "e2b":
             stack.enter_context(gemma4_text_export_context(qualcomm_npu=True))
             options["jinja_chat_template_override"] = str(TEMPLATE)
+            # Fused projections read/concatenate weights directly and skip their distinct A8 edges.
+            options.update(fuse_qkv=False, fuse_gate_up=False, use_swiglu_composite=False,
+                           use_qkv_norm_rope_composite=False)
         for name in ("export_embedder_model", "export_additional_models"):
             stack.enter_context(
                 patch.object(
@@ -602,7 +657,10 @@ def _convert(
             use_litert_lm_compiler=True,
             calibration_dataset_dir=str(calib_dir),
             calibration_eval_task_names="train",
-            max_calibration_decode_steps=32,
+            max_calibration_decode_steps=CALIBRATION_STEPS,
+            use_float_input_output_normalizer=profile == "270m",
+            use_v2=False,
+            model_dtype="float32",
             quantization_recipe="",
             cache_length=cache_length,
             prefill_lengths=[128],
@@ -625,7 +683,11 @@ def export_checkpoint(
     training_config: Path,
     output: Path,
     cache_length: int,
+    retained_export_report: Path | None = None,
+    mobile_qparams: Path | None = None,
 ) -> Path:
+    from ir_training.export.qualcomm_qat import bind_qat_model
+
     if platform.system() != "Linux" or platform.machine() not in {"x86_64", "AMD64"}:
         raise RuntimeError(
             "Qualcomm AOT compilation requires the isolated Linux x86-64 export environment"
@@ -650,30 +712,40 @@ def export_checkpoint(
         requests, calibration, limits = prepare_requests(
             profile, checkpoint, config, cache_length
         )
+        prepare_model, qat_identity = bind_qat_model(
+            profile, checkpoint, config, retained_export_report, mobile_qparams)
         probe = requests[0]
-        reference = qualcomm_parity.checkpoint_logits(checkpoint, probe["input_ids"])
+        by_id = {r["id"]: r for r in requests}
+        split = Path(config["final_evaluation_datasets"]["bixby50"]["split_path"])
+        rows = {row["id"]: row for row in load_fixed_golden_rows(split, required_rows=50)}
         trace = {"source_id": probe["id"], "input_ids_sha256": qualcomm_parity.ids_hash(probe)}
-        qualcomm_parity.compare_logits("checkpoint", reference, reference, trace)
+        trace["gpu_control"] = qualcomm_parity.gpu_control(
+            profile, provenance.get("checkpoint_receipt_sha256"), qat_identity, by_id)
 
         def verify_stage(stage, sections):
-            observed = qualcomm_parity.split_logits(
-                sections, checkpoint, probe, cache_length, int(reference[0].argmax())
-            )
+            executor = qualcomm_parity.load_split(sections, checkpoint, cache_length)
+            observed = qualcomm_parity.split_logits(executor, probe, int(reference[0].argmax()))
             qualcomm_parity.compare_logits(stage, reference, observed, trace)
+            qualcomm_parity.record_quality(stage, trace, by_id, rows, tokenizer, eos, OUTPUT_TOKENS,
+                                           functools.partial(qualcomm_parity.split_tokens, executor))
 
         with tempfile.TemporaryDirectory(
             dir=output.parent, prefix=f".{output.name}-"
         ) as temp:
             staging = Path(temp)
             try:
-                _convert(profile, checkpoint, staging, cache_length, calibration, verify_stage)
+                reference, tokenizer, eos = qualcomm_parity.reference_checks(
+                    checkpoint, prepare_model, probe, trace, by_id, rows, OUTPUT_TOKENS)
+                _convert(profile, checkpoint, staging, cache_length, calibration, verify_stage, prepare_model)
                 qualcomm_parity.verified_first_id(trace, probe)
+                for stage in ("checkpoint", "float_split", "w8a16_split"):
+                    qualcomm_parity.check_quality_stage(trace, stage, by_id)
             except Exception as error:
                 with tempfile.NamedTemporaryFile(
                     mode="w", encoding="utf-8", dir=output.parent,
                     prefix=f"{output.name}-failed-", suffix=".json", delete=False,
                 ) as failure:
-                    json.dump({**provenance, **trace, "error": str(error)}, failure, indent=2)
+                    json.dump({**provenance, "qat_source": qat_identity, **trace, "error": str(error)}, failure, indent=2)
                 error.add_note(f"SM8850 checkpoint comparison saved to {failure.name}")
                 raise
             artifact = staging / PACKAGE
@@ -692,7 +764,6 @@ def export_checkpoint(
             artifact.rename(deliverable / PACKAGE)
             write_jsonl(deliverable / REQUESTS, requests)
             (deliverable / PARITY).write_text(json.dumps(trace, indent=2) + "\n", encoding="utf-8")
-            split = Path(config["final_evaluation_datasets"]["bixby50"]["split_path"])
             for source, dest, digest in (
                 (split, SPLIT, limits["bixby50_split_sha256"]),
                 (
@@ -707,11 +778,12 @@ def export_checkpoint(
                         f"Bixby50 scoring context changed during export: {dest}"
                     )
             receipt = {
-                "format": "a2ui-sm8850-npu-v2",
+                "format": "a2ui-sm8850-npu-v3",
                 "soc": SOC,
                 "profile": profile,
                 "mtp": False,
                 "compiler_input": "static_a16w8_main_w8_lookup",
+                "qat_source": qat_identity,
                 "versions": VERSIONS,
                 **provenance,
                 **limits,

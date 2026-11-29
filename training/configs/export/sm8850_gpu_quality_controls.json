@@ -1,0 +1,20 @@
+{
+  "507abcd1b7d823ea75f9ce26c9a7d705f156db3ba934e47cca2b2f20e6ba96ef": {
+    "profile": "270m",
+    "basis": "Earlier Fold8 compact W8 FP32 GPU release, same formatted prompts; checkpoint lineage unverified",
+    "gpu_model_sha256": "916d58614142a9b8864011e23ab9b6f4aa032a87ad7907f3693565b1cc57b7b7",
+    "cases": {
+      "BXP-001": {"prompt_sha256": "6b8fd080a8a649c516a348fe51d2c55ba49d7c98f844588c85cc672fee14008e", "raw_valid": false, "v5_4": 0.0},
+      "BXP-017": {"prompt_sha256": "e86e03c7c2720410000dcb9d03af57abf3c8a82dad8f24c4b0f88fec0f1b775e", "raw_valid": true, "v5_4": 93.33182968493901},
+      "BXP-033": {"prompt_sha256": "198180a7cdd2a1be6099b88d98b2c99d0e2abf4401c61b39e7c337ff8fb99b46", "raw_valid": true, "v5_4": 87.75569255258846}
+    }
+  },
+  "1af1a77bcafe17f03fa362afa4d7ee0b1ee5482111e60b36ec09e15f752fdcf4": {
+    "profile": "e2b",
+    "basis": "Flip8 retained-scale GPU export of the same merged checkpoint, MTP off",
+    "gpu_model_sha256": "57acc83ff380e4c0fa41b5a91c4edd5fadf77abe6dfba72153977fea20e84867",
+    "cases": {
+      "BXP-001": {"prompt_sha256": "ff0804511f69c3abbf9e38701afd1992230c86d94cace7896e21ed37b241b9d8", "raw_valid": true, "v5_4": 92.40809916089428}
+    }
+  }
+}

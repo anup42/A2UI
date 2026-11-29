@@ -10,7 +10,7 @@ import tempfile
 import uuid
 from pathlib import Path
 
-from ir_training.common.jsonl import write_jsonl
+from ir_training.common.jsonl import read_jsonl, write_jsonl
 from ir_training.data.bixby50 import APPROVED_SOURCE_IDS, validate_source_only_rows
 from ir_training.eval.compare_to_baseline import evaluate_predictions
 from ir_training.eval.generate import build_prediction_record
@@ -28,7 +28,13 @@ from ir_training.export.qualcomm_npu import (
     inspect_npu_package,
     read_json,
 )
-from ir_training.export.qualcomm_parity import verified_first_id
+from ir_training.export.qualcomm_parity import (
+    QUALITY_IDS,
+    check_gpu_quality,
+    check_quality_stage,
+    gpu_control,
+    verified_first_id,
+)
 
 PROBE = "bixby50_npu"
 LIBRARIES = (
@@ -44,7 +50,7 @@ LIBRARIES = (
 def validate_export(folder: Path) -> tuple[dict, list[dict]]:
     receipt = read_json(folder / "export.json")
     if (
-        receipt.get("format") != "a2ui-sm8850-npu-v2"
+        receipt.get("format") != "a2ui-sm8850-npu-v3"
         or receipt.get("profile") not in {"270m", "e2b"}
         or receipt.get("soc") != SOC
         or receipt.get("mtp") is not False
@@ -84,8 +90,36 @@ def validate_export(folder: Path) -> tuple[dict, list[dict]]:
             or len(ids) + receipt["max_output_tokens"] > receipt["cache_length"]
         ):
             raise ValueError(f"Invalid source-only NPU request {row['id']}")
-    verified_first_id(read_json(folder / PARITY), requests[0])
+    trace = read_json(folder / PARITY)
+    verified_first_id(trace, requests[0])
+    by_id = {r["id"]: r for r in requests}
+    if trace.get("gpu_control") != gpu_control(
+        receipt["profile"], receipt.get("checkpoint_receipt_sha256"), receipt.get("qat_source", {}), by_id
+    ):
+        raise ValueError("GPU quality control differs from the bound export")
+    for stage in ("checkpoint", "float_split", "w8a16_split"):
+        check_quality_stage(trace, stage, by_id)
     return receipt, requests
+
+
+def check_device_quality(output: Path, trace: dict):
+    host = trace["quality"]["w8a16_split"]
+    native = {}
+    for row in read_jsonl(output / "scored_predictions.jsonl"):
+        key = row["id"]
+        if key not in QUALITY_IDS:
+            continue
+        generated = row["raw_generated_text"]
+        reference = host[key]["text"]
+        mismatch = next((i for i, (a, b) in enumerate(zip(reference, generated)) if a != b),
+                        min(len(reference), len(generated)) if reference != generated else None)
+        native[key] = {"raw_valid": row["raw_metrics"]["schema_valid_strict"],
+                       "v5_4": row["raw_metrics"]["generation_reward_v5_4"],
+                       "first_different_character_vs_w8a16": mismatch,
+                       "host_v5_4": host[key]["v5_4"], "host_raw_valid": host[key]["raw_valid"]}
+    (output / "native_quality_vs_host.json").write_text(json.dumps(native, indent=2) + "\n", encoding="utf-8")
+    check_gpu_quality(trace.get("gpu_control"), native, "Android NPU")
+    check_gpu_quality({"cases": host}, native, "Android NPU vs host W8/A16")
 
 
 def score_results(
@@ -243,4 +277,5 @@ def test_on_device(
     if file_sha256(split) != bound["bixby50_split_sha256"]:
         raise ValueError("Prepared Bixby50 scoring context changed during evaluation")
     score_results(output / "results", output, requests, runtime, split)
+    check_device_quality(output, read_json(folder / PARITY))
     return output / "aggregate_metrics.json"

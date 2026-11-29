@@ -149,7 +149,8 @@ def test_split_logits_uses_exact_prompt_and_checkpoint_first_token(
     scores = np.arange(18).reshape(1, 2, 9)
 
     class Executor:
-        def __init__(self, config):
+        def __init__(self, config, stream_output):
+            assert not stream_output
             assert (
                 config["auxiliary_model_path"] == "aux"
                 and not config["enable_calibration"]
@@ -186,7 +187,8 @@ def test_split_logits_uses_exact_prompt_and_checkpoint_first_token(
     sections = {
         key: key for key in ("prefill_decode", "embedder", "aux", "per_layer_embedder")
     }
-    args = (sections, "trained", {"prompt": "<bos>weather", "input_ids": ids}, 8192, 4)
+    executor = qualcomm_parity.load_split(sections, "trained", 8192)
+    args = (executor, {"prompt": "<bos>weather", "input_ids": ids}, 4)
     if matching_prompt:
         assert np.array_equal(qualcomm_parity.split_logits(*args), scores[0])
         assert forced == [4, None]
@@ -213,7 +215,10 @@ def test_checkpoint_reference_matches_full_greedy_prefix(tmp_path):
     model = transformers.Gemma3ForCausalLM(cfg).eval()
     model.save_pretrained(tmp_path)
     ids = [2, 3, 19, 11]
-    first, second = qualcomm_parity.checkpoint_logits(tmp_path, ids)
+    restored = qualcomm_parity.load_checkpoint(tmp_path)
+    first, second = qualcomm_parity.checkpoint_logits(restored, ids)
+    stream = qualcomm_parity.checkpoint_tokens(restored, {"input_ids": ids})
+    assert [next(stream), next(stream)] == [first.argmax(), second.argmax()]
     with torch.no_grad():
         baseline = model(
             torch.tensor([[*ids, int(first.argmax())]]), use_cache=False
