@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import mmap
 import subprocess
 import tempfile
 import uuid
@@ -17,13 +18,17 @@ from ir_training.eval.golden_set import load_fixed_golden_rows
 from ir_training.eval.prepared_contract import file_sha256
 from ir_training.export.qualcomm_npu import (
     BIXBY,
+    OUTPUT_TOKENS,
     PACKAGE,
+    PARITY,
+    QAIRT_BUILD,
     REQUESTS,
     SOC,
     SPLIT,
     inspect_npu_package,
     read_json,
 )
+from ir_training.export.qualcomm_parity import verified_first_id
 
 PROBE = "bixby50_npu"
 LIBRARIES = (
@@ -39,7 +44,7 @@ LIBRARIES = (
 def validate_export(folder: Path) -> tuple[dict, list[dict]]:
     receipt = read_json(folder / "export.json")
     if (
-        receipt.get("format") != "a2ui-sm8850-npu-v1"
+        receipt.get("format") != "a2ui-sm8850-npu-v2"
         or receipt.get("profile") not in {"270m", "e2b"}
         or receipt.get("soc") != SOC
         or receipt.get("mtp") is not False
@@ -48,6 +53,7 @@ def validate_export(folder: Path) -> tuple[dict, list[dict]]:
         or file_sha256(folder / SPLIT) != receipt.get("bixby50_split_sha256")
         or file_sha256(folder / PACKAGE) != receipt.get("model_sha256")
         or file_sha256(folder / REQUESTS) != receipt.get("requests_sha256")
+        or file_sha256(folder / PARITY) != receipt.get("checkpoint_parity_sha256")
     ):
         raise ValueError("NPU export identity, package, or prompt binding changed")
     audit = inspect_npu_package(folder / PACKAGE, receipt["profile"])
@@ -62,7 +68,8 @@ def validate_export(folder: Path) -> tuple[dict, list[dict]]:
     cache_length = audit["compiled_cache_length"]
     if (
         receipt["cache_length"] != cache_length
-        or not 0 < receipt["max_output_tokens"] < cache_length
+        or receipt["max_output_tokens"] != OUTPUT_TOKENS
+        or OUTPUT_TOKENS >= cache_length
     ):
         raise ValueError("Invalid NPU generation limits")
     for row in requests:
@@ -77,17 +84,19 @@ def validate_export(folder: Path) -> tuple[dict, list[dict]]:
             or len(ids) + receipt["max_output_tokens"] > receipt["cache_length"]
         ):
             raise ValueError(f"Invalid source-only NPU request {row['id']}")
+    verified_first_id(read_json(folder / PARITY), requests[0])
     return receipt, requests
 
 
 def score_results(
     results: Path, output: Path, requests: list[dict], runtime: dict, split: Path
 ) -> None:
-    if (results / "backend.txt").read_text(encoding="utf-8").splitlines() != [
-        "qualcomm-htp",
-        "mtp-off",
-    ]:
+    proof = (results / "backend.txt").read_text(encoding="utf-8").splitlines()
+    if proof[:2] != ["qualcomm-htp", "mtp-off"]:
         raise ValueError("Vendor dispatch/HTP evidence is missing")
+    expected = runtime.get("checkpoint_first_token_id")
+    if type(expected) is not int or proof[2:] != [f"checkpoint-first-token-id={expected}"]:
+        raise ValueError("Device first-token parity evidence is missing or differs from the checkpoint")
     rows = load_fixed_golden_rows(split, required_rows=50)
     validate_source_only_rows(rows, read_json(BIXBY / "benchmark_manifest.json"))
     lines = (results / "index.tsv").read_text(encoding="utf-8").splitlines()
@@ -148,7 +157,14 @@ def test_on_device(
     for name in (PROBE, *LIBRARIES):
         if not (runtime_dir / name).is_file():
             raise FileNotFoundError(runtime_dir / name)
+    with (
+        (runtime_dir / "libQnnHtp.so").open("rb") as stream,
+        mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as library,
+    ):
+        if library.find(QAIRT_BUILD.encode("ascii")) < 0:
+            raise ValueError(f"Expected QAIRT {QAIRT_BUILD} in Android runtime")
     bound, requests = validate_export(folder)
+    first_token = verified_first_id(read_json(folder / PARITY), requests[0])
     output = output.resolve()
     if output.is_relative_to(folder.resolve()) or output.is_relative_to(
         runtime_dir.resolve()
@@ -193,6 +209,7 @@ def test_on_device(
         "model_sha256": bound["model_sha256"],
         "requests_sha256": bound["requests_sha256"],
         "max_new_tokens": bound["max_output_tokens"],
+        "checkpoint_first_token_id": first_token,
         "device_run_dir": remote,
     }
     (output / "device.json").write_text(
@@ -207,7 +224,7 @@ def test_on_device(
     )
     command = (
         f"cd {remote} && LD_LIBRARY_PATH={remote} ADSP_LIBRARY_PATH={remote} "
-        f"./{PROBE} {model} {remote} {bound['cache_length']} {bound['max_output_tokens']}"
+        f"./{PROBE} {model} {remote} {bound['cache_length']} {bound['max_output_tokens']} {first_token}"
     )
     # adb shell -T propagates the actual Android process status, without a PTY.
     with (output / "native.log").open("wb") as log:

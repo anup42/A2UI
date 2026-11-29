@@ -1,4 +1,4 @@
-// Android evaluation driver for LiteRT-LM v0.17.0. One engine, one fresh
+// Android evaluation driver for LiteRT-LM v0.18.1. One engine, one fresh
 // session per source. Only successful completions enter results/index.tsv.
 #include <algorithm>
 #include <chrono>
@@ -42,7 +42,8 @@ bool ReadStartToken(LiteRtLmEngine* engine, int* id, std::string* text) {
 }
 
 bool Evaluate(LiteRtLmEngine* engine, LiteRtLmSessionConfig* config, const std::string& id,
-              int bos, const std::string& bos_text, int capacity, int max_output, std::ofstream& index) {
+              int bos, const std::string& bos_text, int capacity, int max_output,
+              std::ofstream& index, int expected_first_id = -1) {
   std::ifstream prompt_file("inputs/" + id + ".prompt", std::ios::binary);
   std::ifstream ids_file("inputs/" + id + ".ids");
   if (!prompt_file || !ids_file) return false;
@@ -69,6 +70,20 @@ bool Evaluate(LiteRtLmEngine* engine, LiteRtLmSessionConfig* config, const std::
   const char* text = litert_lm_responses_get_response_text_at(result.get(), 0);
   if (!text) return false;
   const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+  if (expected_first_id >= 0) {
+    auto decoded = Own(litert_lm_engine_detokenize(engine, &expected_first_id, 1),
+                       litert_lm_detokenize_result_delete);
+    const char* piece = decoded ? litert_lm_detokenize_result_get_string(decoded.get()) : nullptr;
+    std::ofstream proof("results/" + id + ".first-token", std::ios::binary);
+    proof << text;
+    proof.close();
+    if (!proof || !piece || !*piece || std::string(piece) != text) {
+      std::cerr << id << ": first NPU token differs from checkpoint token " << expected_first_id
+                << " (expected '" << (piece ? piece : "") << "', got '" << text << "')\n";
+      return false;
+    }
+    return true;
+  }
   std::ofstream output("results/" + id + ".out", std::ios::binary);
   output << text;
   output.close();
@@ -80,7 +95,7 @@ bool Evaluate(LiteRtLmEngine* engine, LiteRtLmSessionConfig* config, const std::
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 5) return 2;  // model path, absolute library directory, cache, output budget
+  if (argc != 6) return 2;  // model, library directory, cache, output budget, checkpoint first token
   const int capacity = std::atoi(argv[3]), max_output = std::atoi(argv[4]);
   if (capacity <= max_output || max_output <= 0) return 2;
   auto settings = Own(litert_lm_engine_settings_create(argv[1], "npu", nullptr, nullptr),
@@ -96,7 +111,6 @@ int main(int argc, char** argv) {
   if (!engine || !config || !greedy) return 1;
   litert_lm_session_config_set_sampler_params(config.get(), greedy.get());
   litert_lm_session_config_set_apply_prompt_template(config.get(), false);
-  litert_lm_session_config_set_max_output_tokens(config.get(), max_output);
   int bos;
   std::string bos_text;
   if (!ReadStartToken(engine.get(), &bos, &bos_text)) {
@@ -105,6 +119,12 @@ int main(int argc, char** argv) {
   }
   std::ofstream index("results/index.tsv");
   if (!index) return 1;
+  litert_lm_session_config_set_max_output_tokens(config.get(), 1);
+  const int expected_first_id = std::atoi(argv[5]);
+  if (expected_first_id < 0 ||
+      !Evaluate(engine.get(), config.get(), "BXP-001", bos, bos_text, capacity, 1, index,
+                expected_first_id)) return 1;
+  litert_lm_session_config_set_max_output_tokens(config.get(), max_output);
   for (int i = 1; i <= 50; ++i) {
     char id[16];
     std::snprintf(id, sizeof(id), "BXP-%03d", i);
@@ -123,7 +143,7 @@ int main(int argc, char** argv) {
     }
   }
   std::ofstream proof("results/backend.txt");
-  proof << "qualcomm-htp\nmtp-off\n";
+  proof << "qualcomm-htp\nmtp-off\ncheckpoint-first-token-id=" << expected_first_id << '\n';
   proof.close();
   return proof.good() ? 0 : 1;
 }

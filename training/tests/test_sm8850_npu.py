@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -54,7 +55,8 @@ def graph_bytes(signatures, cpu=(), cache_names=(), edit_prefill=None):
 
 
 def package(
-    tmp_path, profile="e2b", *, cpu=(), omit=None, drafter=False, capacity=128, edit_prefill=None
+    tmp_path, profile="e2b", *, cpu=(), omit=None, drafter=False, capacity=8192, edit_prefill=None,
+    compiler=npu.QAIRT_BUILD,
 ):
     lm = pytest.importorskip("litert_lm_builder")
     from litert_lm_builder.runtime.proto import executor_metadata_pb2
@@ -100,6 +102,7 @@ def package(
         )
         graph.write_bytes(
             graph_bytes([sig for sig in signatures if sig != omit], cpu, cache_names, edit_prefill)
+            + (f"v{compiler}".encode() if name == npu.TARGET else b"")
         )
         builder.add_tflite_model(str(graph), lm.TfLiteModelType(name))
     path = tmp_path / npu.PACKAGE
@@ -151,6 +154,41 @@ def test_cache_check_accepts_an_unused_input_omitted_from_prefill():
     npu._check_shared_cache_inputs(graph, stage="Compiled SM8850 graph", expected_kv=set(keys))
 
 
+@pytest.mark.parametrize("live_mismatch", [False, True])
+def test_only_dead_float_prefill_inputs_are_removed(tmp_path, live_mismatch):
+    s = pytest.importorskip("ai_edge_litert.schema_py_generated")
+    from ai_edge_litert.tools import flatbuffer_utils
+
+    keys = ["kv_cache_k_0", "kv_cache_v_0", "kv_cache_k_1", "kv_cache_v_1"]
+
+    def mark_float(name, tensor):
+        if name in (keys[0], keys[2]):
+            tensor.type, tensor.quantization = s.TensorType.FLOAT32, None
+
+    blob = graph_bytes(["prefill_128", "decode"], cache_names=keys, edit_prefill=mark_float)
+    model = s.ModelT.InitFromObj(s.Model.GetRootAsModel(blob, 0))
+    model.subgraphs[0].operators[0].inputs = [1, 2, 3] if live_mismatch else [1, 3]
+    file = tmp_path / "main.tflite"
+    flatbuffer_utils.write_model(model, str(file))
+    with file.open("ab") as stream:
+        stream.write(b"opaque external weights")
+    size = file.stat().st_size
+    npu._omit_unused_prefill_cache(file)
+    fixed = file.read_bytes()
+    assert len(fixed) == size and fixed.endswith(b"opaque external weights")
+    graph = s.Model.GetRootAsModel(fixed, 0)
+    sig = graph.SignatureDefs(0)
+    names = [sig.Inputs(i).Name().decode() for i in range(sig.InputsLength())]
+    indices = [1, 2, 3] if live_mismatch else [1, 3]
+    assert names == [keys[i] for i in indices]
+    assert list(graph.Subgraphs(0).InputsAsNumpy()) == indices
+    if live_mismatch:
+        with pytest.raises(ValueError, match="Incompatible shared KV cache kv_cache_k_1"):
+            npu._check_shared_cache_inputs(graph, stage="quantized")
+    else:
+        npu._check_shared_cache_inputs(graph, stage="quantized", expected_kv=set(keys))
+
+
 @pytest.mark.parametrize(
     ("kwargs", "error"),
     [
@@ -159,6 +197,7 @@ def test_cache_check_accepts_an_unused_input_omitted_from_prefill():
         ({"omit": "decode_cache_update"}, "lacks runtime signatures"),
         ({"omit": "prefill_per_layer_embedder_128"}, "lacks runtime signatures"),
         ({"drafter": True}, "target-only"),
+        ({"compiler": "2.47.0.260601"}, "compiler identity"),
     ],
 )
 def test_package_rejects_unusable_or_speculative_graph(tmp_path, kwargs, error):
@@ -175,9 +214,15 @@ def test_export_receipt_and_request_tampering(tmp_path):
     write_jsonl(request_file, requests)
     (tmp_path / npu.SPLIT).write_bytes((npu.BIXBY / npu.SPLIT).read_bytes())
     (tmp_path / "manifest.json").write_text("{}")
+    probe = requests[0]
+    trace = {"source_id": probe["id"], "input_ids_sha256": npu.qualcomm_parity.ids_hash(probe)}
+    logits = [np.arange(5.0), np.arange(5.0)[::-1]]
+    for stage in ("checkpoint", "float_split", "w8a16_split"):
+        npu.qualcomm_parity.compare_logits(stage, logits, logits, trace)
+    (tmp_path / npu.PARITY).write_text(json.dumps(trace))
     receipt = dict(
         npu.inspect_npu_package(path, "270m"),
-        format="a2ui-sm8850-npu-v1",
+        format="a2ui-sm8850-npu-v2",
         profile="270m",
         soc="SM8850",
         mtp=False,
@@ -185,9 +230,10 @@ def test_export_receipt_and_request_tampering(tmp_path):
         bixby50_split_sha256=npu.file_sha256(tmp_path / npu.SPLIT),
         bixby50_manifest_sha256=npu.file_sha256(tmp_path / "manifest.json"),
         requests_sha256=npu.file_sha256(request_file),
-        max_output_tokens=4,
+        checkpoint_parity_sha256=npu.file_sha256(tmp_path / npu.PARITY),
+        max_output_tokens=4000,
         max_input_tokens=64,
-        cache_length=128,
+        cache_length=8192,
     )
     (tmp_path / "export.json").write_text(json.dumps(receipt))
     assert device.validate_export(tmp_path) == (receipt, requests)
@@ -225,7 +271,8 @@ def test_converter_routes_float_main_and_w8_lookups_then_restores_hooks(
         assert lib.export_additional_models(None, config, None) == "dynamic_wi8_afp32"
         assert config.quantization_recipe == ""
         assert hooks.calib_func() == {"enable_formatting": False}
-        assert hooks.quant_func is npu._quantize_sections
+        assert hooks.quant_func.func is npu._quantize_sections
+        assert hooks.quant_func.keywords == {"cache_length": 1024, "verify_stage": verify_stage}
         raise RuntimeError("compiler fixture failure")
 
     scoped = []
@@ -243,9 +290,12 @@ def test_converter_routes_float_main_and_w8_lookups_then_restores_hooks(
         SimpleNamespace(export=SimpleNamespace(export=export), export_utils=hooks),
     )
     monkeypatch.setitem(sys.modules, mod + ".core", SimpleNamespace(export_lib=lib))
+    def verify_stage(stage, sections):
+        pytest.fail("Quantization should not run after compiler fixture failure")
+
     with pytest.raises(RuntimeError, match="compiler fixture"):
         npu._convert(
-            profile, tmp_path, tmp_path, 1024, [{"text": "rendered training prompt"}]
+            profile, tmp_path, tmp_path, 1024, [{"text": "rendered training prompt"}], verify_stage
         )
     assert (
         lib.export_embedder_model is lookup and lib.export_additional_models is lookup
@@ -444,8 +494,8 @@ def test_export_publishes_bound_scoring_manifest_atomically(
     limits = {
         "bixby50_split_sha256": digest,
         "bixby50_manifest_sha256": npu.file_sha256(manifest),
-        "cache_length": 256,
-        "max_output_tokens": 4,
+        "cache_length": 8192,
+        "max_output_tokens": 4000,
         "max_input_tokens": 16,
     }
     monkeypatch.setattr(npu.platform, "system", lambda: "Linux")
@@ -458,15 +508,20 @@ def test_export_publishes_bound_scoring_manifest_atomically(
     )
     monkeypatch.setattr(npu, "checkpoint_binding", lambda *args: (config, {}))
     monkeypatch.setattr(npu, "prepare_requests", lambda *args: (requests, [], limits))
+    logits = [np.arange(7.0), np.arange(7.0)[::-1]]
+    monkeypatch.setattr(npu.qualcomm_parity, "checkpoint_logits", lambda *args: logits)
+    monkeypatch.setattr(npu.qualcomm_parity, "split_logits", lambda *args: logits)
 
-    def convert(profile, source, work, cache_length, calibration):
+    def convert(profile, source, work, cache_length, calibration, verify_stage):
+        verify_stage("float_split", {})
+        verify_stage("w8a16_split", {})
         package(work, profile, capacity=cache_length)
         if changed_manifest:
             manifest.write_text("{}")
 
     monkeypatch.setattr(npu, "_convert", convert)
     out = tmp_path / "out"
-    args = ("270m", checkpoint, tmp_path / "config", out, 256)
+    args = ("270m", checkpoint, tmp_path / "config", out, 8192)
     if changed_manifest:
         with pytest.raises(ValueError, match="scoring context changed"):
             npu.export_checkpoint(*args)
@@ -551,13 +606,16 @@ def test_prepared_requests_use_recorded_split_outside_training_and_sft_template(
         prepared_contract, "verify_loaded_evaluation_tokenizer", lambda *args: None
     )
     monkeypatch.setattr(npu, "training_calibration", lambda *args: ([], {}))
-    requests, _, proof = npu.prepare_requests("270m", tmp_path, config, 128)
+    requests, _, proof = npu.prepare_requests("270m", tmp_path, config, 4002)
     assert [row["id"] for row in requests] == list(APPROVED_SOURCE_IDS)
+    assert proof["max_output_tokens"] == 4000
     assert all(row["input_ids"] == [2, 17] for row in requests)
     assert proof["bixby50_split_sha256"] == cohorts["bixby50"]["split_sha256"]
+    with pytest.raises(ValueError, match="2 prompt \\+ 4000 output"):
+        npu.prepare_requests("270m", tmp_path, config, 4001)
     config["golden_eval"]["max_input_tokens"] = 1
     with pytest.raises(ValueError, match="prompt limit 1"):
-        npu.prepare_requests("270m", tmp_path, config, 128)
+        npu.prepare_requests("270m", tmp_path, config, 8192)
 
 
 def test_only_complete_native_holdout_reaches_canonical_scorer(tmp_path, monkeypatch):
@@ -567,16 +625,18 @@ def test_only_complete_native_holdout_reaches_canonical_scorer(tmp_path, monkeyp
     index = "\n".join(f"{key}\t2\t1.5" for key in APPROVED_SOURCE_IDS)
     (results / "index.tsv").write_text(index)
     requests = [{"id": key, "input_ids": [1, 2]} for key in APPROVED_SOURCE_IDS]
+    runtime = {"mtp_enabled": False, "checkpoint_first_token_id": 7}
+    with pytest.raises(ValueError, match="first-token parity evidence"):
+        device.score_results(results, report, requests, runtime, npu.BIXBY / npu.SPLIT)
+    (results / "backend.txt").write_text("qualcomm-htp\nmtp-off\ncheckpoint-first-token-id=7\n")
     for key in APPROVED_SOURCE_IDS[:-1]:
         (results / f"{key}.out").write_text("raw output")
     with pytest.raises(ValueError, match="Incomplete native"):
-        device.score_results(results, report, requests, {}, npu.BIXBY / npu.SPLIT)
+        device.score_results(results, report, requests, runtime, npu.BIXBY / npu.SPLIT)
     assert not report.exists()
     (results / f"{APPROVED_SOURCE_IDS[-1]}.out").write_text("raw output")
     monkeypatch.delenv("A2UI_ANDROID_REPAIR_RUNTIME", raising=False)
-    device.score_results(
-        results, report, requests, {"mtp_enabled": False}, npu.BIXBY / npu.SPLIT
-    )
+    device.score_results(results, report, requests, runtime, npu.BIXBY / npu.SPLIT)
     assert json.loads((report / "aggregate_metrics.json").read_text(encoding="utf-8"))
     assert (
         len(

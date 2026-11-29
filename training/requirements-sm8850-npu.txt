@@ -1,3 +1,12 @@
--r requirements-deployment-export.txt
-ai-edge-litert-sdk-qualcomm==2.2.0
+# Isolated Linux NPU environment. The GPU converter has separate pins.
+litert-torch==0.10.0
+ai-edge-litert[model-utils]==2.3.0
+ai-edge-litert-sdk-qualcomm==2.3.0
+ai-edge-quantizer==0.10.0
+litert-converter==0.5.0
+litert-lm-builder==0.18.1
+torch==2.11.0
+torchao==0.17.0
+transformers==5.16.1
+PyYAML==6.0.3
 jsonschema>=4.22

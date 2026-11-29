@@ -12,6 +12,7 @@ import mmap
 import platform
 import random
 import shutil
+import struct
 import sys
 import tempfile
 from pathlib import Path
@@ -24,8 +25,11 @@ from ir_training.common.jsonl import read_jsonl, write_jsonl
 from ir_training.data.bixby50 import validate_source_only_rows
 from ir_training.eval.golden_set import load_fixed_golden_rows
 from ir_training.eval.prepared_contract import checked_preparation_manifest, file_sha256
+from ir_training.export import qualcomm_parity
+from ir_training.export.gemma4_text_compat import NPU_LITERT_TORCH_VERSION
 from ir_training.export.litertlm_inspector import inspect_litertlm
 from ir_training.export.litertlm_mtp import find_model_section
+from ir_training.export.qualcomm_rope import preserve_rotary_positions
 from ir_training.pipeline.deployment_recovery import deployment_lock
 
 TRAINING = Path(__file__).resolve().parents[3]
@@ -38,12 +42,16 @@ PER_LAYER = "tf_lite_per_layer_embedder"
 PACKAGE = "model.litertlm"
 REQUESTS = "bixby50_requests.jsonl"
 SPLIT = "bixby50.jsonl"
+PARITY = "checkpoint_parity.json"
+OUTPUT_TOKENS = 4000
+QAIRT_BUILD = "2.50.0.260828"
 VERSIONS = {
-    "litert-torch": "0.9.4",
+    "litert-torch": NPU_LITERT_TORCH_VERSION,
     "transformers": "5.16.1",
-    "ai-edge-litert": "2.2.0",
-    "ai-edge-litert-sdk-qualcomm": "2.2.0",
-    "litert-lm-builder": "0.17.0",
+    "ai-edge-litert": "2.3.0",
+    "ai-edge-litert-sdk-qualcomm": "2.3.0",
+    "litert-lm-builder": "0.18.1",
+    "ai-edge-quantizer": "0.10.0",
 }
 
 
@@ -231,14 +239,14 @@ def prepare_requests(profile: str, checkpoint: Path, config: dict, cache_length:
             chat_template_kwargs=model.get("chat_template_kwargs"),
             examples=[row["messages"] for row in rows],
         )
-    max_new = int(model["max_output_tokens"])
+    max_new = OUTPUT_TOKENS
     if cache_length > int(model["max_context_tokens"]):
         raise ValueError(
             "Requested static cache exceeds the checkpoint's trained model context"
         )
     if max_new <= 0 or max_new >= cache_length:
         raise ValueError(
-            "Invalid trained generation budget for selected NPU cache length"
+            f"NPU evaluation requires {max_new} new tokens plus room for the prompt"
         )
     requests = []
     for row in sorted(rows, key=lambda item: item["id"]):
@@ -335,6 +343,55 @@ def _check_shared_cache_inputs(
             )
 
 
+def _omit_unused_prefill_cache(path: Path) -> None:
+    """A dead FP32 prefill input must never bind the decoder's quantized KV buffer."""
+    from ai_edge_litert import schema_py_generated as s
+
+    with path.open("r+b") as stream, mmap.mmap(stream.fileno(), 0) as data:
+        graph = s.Model.GetRootAsModel(data, 0)
+        signatures = [graph.SignatureDefs(i) for i in range(graph.SignatureDefsLength())]
+        (sig,) = [item for item in signatures if item.SignatureKey() == b"prefill_128"]
+        (decode,) = [item for item in signatures if item.SignatureKey() == b"decode"]
+        decoder = graph.Subgraphs(decode.SubgraphIndex())
+        decode_shapes = {}
+        for i in range(decode.InputsLength()):
+            port = decode.Inputs(i)
+            tensor = decoder.Tensors(port.TensorIndex())
+            if port.Name().startswith(b"kv_cache_") and tensor.Type() == s.TensorType.INT16:
+                decode_shapes[port.Name()] = tuple(tensor.ShapeAsNumpy())
+        sub = graph.Subgraphs(sig.SubgraphIndex())
+        if sum(item.SubgraphIndex() == sig.SubgraphIndex() for item in signatures) != 1:
+            raise ValueError("Cannot edit a shared prefill subgraph")
+        live = {sub.Outputs(i) for i in range(sub.OutputsLength())}
+        live.update(sig.Outputs(i).TensorIndex() for i in range(sig.OutputsLength()))
+        for j in range(sub.OperatorsLength()):
+            op = sub.Operators(j)
+            live.update(op.Inputs(i) for i in range(op.InputsLength()))
+            live.update(op.Outputs(i) for i in range(op.OutputsLength()))
+            live.update(op.Intermediates(i) for i in range(op.IntermediatesLength()))
+        ports = [sig.Inputs(i) for i in range(sig.InputsLength())]
+        dead = {
+            port.TensorIndex() for port in ports
+            if port.Name() in decode_shapes and port.TensorIndex() not in live
+            and sub.Tensors(port.TensorIndex()).Type() == s.TensorType.FLOAT32
+            and tuple(sub.Tensors(port.TensorIndex()).ShapeAsNumpy()) == decode_shapes[port.Name()]
+        }
+        if not dead:
+            return
+        indices = [sub.Inputs(i) for i in range(sub.InputsLength())]
+        if sorted(indices) != sorted({p.TensorIndex() for p in ports}) or len(indices) != len(ports):
+            raise ValueError("Ambiguous prefill input mapping")
+        # Compact the two FlatBuffer vectors in place. Main graphs can exceed 2 GiB
+        # and contain absolute external weight offsets. No table or payload may move.
+        kept_indices = [i for i in indices if i not in dead]
+        start = sub._tab.Vector(sub._tab.Offset(6))  # SubGraph.inputs: [int]
+        struct.pack_into(f"<I{len(kept_indices)}i", data, start - 4, len(kept_indices), *kept_indices)
+        start = sig._tab.Vector(sig._tab.Offset(4))  # SignatureDef.inputs: [TensorMap]
+        kept_tables = [p._tab.Pos for p in ports if p.TensorIndex() not in dead]
+        offsets = [target - (start + 4 * i) for i, target in enumerate(kept_tables)]
+        struct.pack_into(f"<I{len(offsets)}I", data, start - 4, len(offsets), *offsets)
+
+
 def inspect_npu_package(path: Path, profile: str) -> dict:
     from ai_edge_litert import schema_py_generated as schema
     from litert_lm_builder.runtime.proto import executor_metadata_pb2
@@ -396,6 +453,11 @@ def inspect_npu_package(path: Path, profile: str) -> dict:
                     _check_shared_cache_inputs(
                         graph, stage="Compiled SM8850 graph", expected_kv=expected_kv
                     )
+                    if mapped.find(
+                        f"v{QAIRT_BUILD}".encode("ascii"),
+                        section["begin_offset"], section["end_offset"],
+                    ) < 0:
+                        raise ValueError(f"Target graph lacks QAIRT {QAIRT_BUILD} compiler identity")
                 else:
                     expected = {
                         signature
@@ -414,10 +476,11 @@ def inspect_npu_package(path: Path, profile: str) -> dict:
         "sections": required,
         "dispatch_ops_per_signature": signatures,
         "compiled_cache_length": executor.max_history_size,
+        "qairt_build": QAIRT_BUILD,
     }
 
 
-def _quantize_sections(*, input_litertlm, output_litertlm, **settings):
+def _quantize_sections(*, input_litertlm, output_litertlm, cache_length, verify_stage, **settings):
     """Keep the original package manifest, tokenizer and executor metadata through static PTQ."""
     import litert_lm_builder
     from ai_edge_litert import schema_py_generated as schema
@@ -435,9 +498,13 @@ def _quantize_sections(*, input_litertlm, output_litertlm, **settings):
                 if s["section_type"] == "TFLiteModel"
             }
         main, aux = sections["prefill_decode"], sections["aux"]
+        verify_stage("float_split", sections)
         quantize(model_path=str(main), aux_model_path=str(aux), **settings)
-        for path in (main, aux):
-            path.with_name(path.name + ".quantized.tflite").replace(path)
+        corrected_aux = aux.with_name(aux.name + ".rotary.tflite")
+        preserve_rotary_positions(aux, aux.with_name(aux.name + ".quantized.tflite"), corrected_aux, cache_length)
+        corrected_aux.replace(aux)
+        main.with_name(main.name + ".quantized.tflite").replace(main)
+        _omit_unused_prefill_cache(main)
         with (
             main.open("rb") as stream,
             mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as mapped,
@@ -445,6 +512,7 @@ def _quantize_sections(*, input_litertlm, output_litertlm, **settings):
             graph = schema.Model.GetRootAsModel(mapped, 0)
             _check_static_quantization(graph, schema)
             _check_shared_cache_inputs(graph, stage="Quantized graph before Qualcomm compilation")
+        verify_stage("w8a16_split", sections)
         builder = litert_lm_builder.LitertLmFileBuilder.from_toml_file(str(manifest))
         with Path(output_litertlm).open("wb") as output:
             builder.build(output)
@@ -481,6 +549,7 @@ def _convert(
     work: Path,
     cache_length: int,
     calibration: list[dict],
+    verify_stage,
 ):
     from litert_torch.generative.export_hf import export, export_utils
     from litert_torch.generative.export_hf.core import export_lib
@@ -510,7 +579,9 @@ def _convert(
             )
         )
         stack.enter_context(
-            patch.object(export_utils, "quant_func", _quantize_sections)
+            patch.object(export_utils, "quant_func", functools.partial(
+                _quantize_sections, cache_length=cache_length, verify_stage=verify_stage
+            ))
         )
         stack.enter_context(patch.object(tempfile, "tempdir", str(work)))
         if profile == "e2b":
@@ -579,11 +650,32 @@ def export_checkpoint(
         requests, calibration, limits = prepare_requests(
             profile, checkpoint, config, cache_length
         )
+        probe = requests[0]
+        reference = qualcomm_parity.checkpoint_logits(checkpoint, probe["input_ids"])
+        trace = {"source_id": probe["id"], "input_ids_sha256": qualcomm_parity.ids_hash(probe)}
+        qualcomm_parity.compare_logits("checkpoint", reference, reference, trace)
+
+        def verify_stage(stage, sections):
+            observed = qualcomm_parity.split_logits(
+                sections, checkpoint, probe, cache_length, int(reference[0].argmax())
+            )
+            qualcomm_parity.compare_logits(stage, reference, observed, trace)
+
         with tempfile.TemporaryDirectory(
             dir=output.parent, prefix=f".{output.name}-"
         ) as temp:
             staging = Path(temp)
-            _convert(profile, checkpoint, staging, cache_length, calibration)
+            try:
+                _convert(profile, checkpoint, staging, cache_length, calibration, verify_stage)
+                qualcomm_parity.verified_first_id(trace, probe)
+            except Exception as error:
+                with tempfile.NamedTemporaryFile(
+                    mode="w", encoding="utf-8", dir=output.parent,
+                    prefix=f"{output.name}-failed-", suffix=".json", delete=False,
+                ) as failure:
+                    json.dump({**provenance, **trace, "error": str(error)}, failure, indent=2)
+                error.add_note(f"SM8850 checkpoint comparison saved to {failure.name}")
+                raise
             artifact = staging / PACKAGE
             inspection = inspect_npu_package(artifact, profile)
             if inspection["compiled_cache_length"] != cache_length:
@@ -599,6 +691,7 @@ def export_checkpoint(
             deliverable.mkdir()
             artifact.rename(deliverable / PACKAGE)
             write_jsonl(deliverable / REQUESTS, requests)
+            (deliverable / PARITY).write_text(json.dumps(trace, indent=2) + "\n", encoding="utf-8")
             split = Path(config["final_evaluation_datasets"]["bixby50"]["split_path"])
             for source, dest, digest in (
                 (split, SPLIT, limits["bixby50_split_sha256"]),
@@ -614,7 +707,7 @@ def export_checkpoint(
                         f"Bixby50 scoring context changed during export: {dest}"
                     )
             receipt = {
-                "format": "a2ui-sm8850-npu-v1",
+                "format": "a2ui-sm8850-npu-v2",
                 "soc": SOC,
                 "profile": profile,
                 "mtp": False,
@@ -625,6 +718,7 @@ def export_checkpoint(
                 **inspection,
                 "model_sha256": file_sha256(deliverable / PACKAGE),
                 "requests_sha256": file_sha256(deliverable / REQUESTS),
+                "checkpoint_parity_sha256": file_sha256(deliverable / PARITY),
             }
             (deliverable / "export.json").write_text(
                 json.dumps(receipt, indent=2) + "\n", encoding="utf-8"

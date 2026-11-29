@@ -14,6 +14,7 @@ from collections.abc import Iterator
 from typing import Any
 
 LITERT_TORCH_VERSION = "0.9.4"
+NPU_LITERT_TORCH_VERSION = "0.10.0"
 TRANSFORMERS_VERSION = "5.16.1"
 MODEL_TYPE = "gemma4_text"
 EXPECTED_STATE_KEYS = 541
@@ -219,7 +220,6 @@ def _standalone_classes(upstream: Any) -> tuple[type, type, type]:
 
 def _standalone_split_classes(base: Any) -> tuple[type, type]:
     """Adapt the Qualcomm split-cache ABI to the actual standalone text tower."""
-    import torch
 
     class TextSplitCache:
         emit_logits = False
@@ -231,9 +231,8 @@ def _standalone_split_classes(base: Any) -> tuple[type, type]:
         def _get_input(self, batch_size, input_length, cache_length):
             inputs = super()._get_input(batch_size, input_length, cache_length)
             config = self.model.config
-            inputs["per_layer_embeddings"] = torch.ones(
-                batch_size, input_length, config.num_hidden_layers,
-                config.hidden_size_per_layer_input, dtype=torch.float32,
+            inputs["per_layer_embeddings"] = inputs["embeddings"].new_ones(
+                (batch_size, input_length, config.num_hidden_layers, config.hidden_size_per_layer_input)
             )
             return inputs
 
@@ -263,7 +262,9 @@ def _standalone_split_classes(base: Any) -> tuple[type, type]:
 @contextlib.contextmanager
 def gemma4_text_export_context(*, qualcomm_npu: bool = False) -> Iterator[dict[str, Any]]:
     """Temporarily install the narrow standalone-text exporter route."""
-    litert_version = _require_version("litert-torch", LITERT_TORCH_VERSION)
+    litert_version = _require_version(
+        "litert-torch", NPU_LITERT_TORCH_VERSION if qualcomm_npu else LITERT_TORCH_VERSION
+    )
     transformers_version = _require_version("transformers", TRANSFORMERS_VERSION)
 
     from litert_torch.generative.export_hf.model_ext import (

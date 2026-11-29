@@ -10,15 +10,16 @@ out=$(realpath -m "$1")
 qnn=$(cd "$QAIRT_ROOT/lib" && pwd)
 libs=(libQnnHtp.so libQnnHtpPrepare.so libQnnSystem.so libQnnHtpV81Stub.so)
 for lib in "${libs[@]}"; do test -s "$qnn/aarch64-android/$lib"; done
+grep -aFq '2.50.0.260828' "$qnn/aarch64-android/libQnnHtp.so" || { echo 'Use the QAIRT 2.50.0.260828 Android runtime from the export SDK.' >&2; exit 1; }
 skel="$qnn/hexagon-v81/unsigned/libQnnHtpV81Skel.so"
 test -s "$skel"
 mkdir -p "$(dirname "$out")"
 work=$(mktemp -d "$(dirname "$out")/.sm8850-build.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
-GIT_LFS_SKIP_SMUDGE=1 git clone --quiet --depth 1 --branch v0.17.0 \
+GIT_LFS_SKIP_SMUDGE=1 git clone --quiet --depth 1 --branch v0.18.1 \
   https://github.com/google-ai-edge/LiteRT-LM.git "$work/lm"
 cd "$work/lm"
-[[ $(git rev-parse HEAD) == e9fd8c53ff968071774206163027dd84bedfe925 ]]
+[[ $(git rev-parse HEAD) == bda624851d74be34d4e1f7fac1fc4155939539c7 ]]
 git lfs pull --include='prebuilt/android_arm64/*.so'
 cp -r "$repo/training/native/sm8850" a2ui_probe
 bazel=${BAZEL:-bazelisk}
