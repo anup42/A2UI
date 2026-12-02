@@ -4,7 +4,9 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -175,10 +177,33 @@ class GenUiSdkDemoActivity : ComponentActivity() {
                 }
                 var gemma270Accelerator by rememberSaveable {
                     mutableStateOf(preferences.getString(PREFERENCE_GEMMA270_ACCELERATOR, "CPU")
-                        ?.takeIf { it in setOf("CPU", "GPU") } ?: "CPU")
+                        ?.takeIf { it in setOf("CPU", "GPU", HEXAGON_ACCELERATOR) } ?: "CPU")
                 }
-                val gemma270Readiness = remember(gemma270ModelPath, trainedModelCheckRevision) {
-                    gemma270ModelReadiness(gemma270ModelPath)
+                val useHexagon = gemma270Accelerator == HEXAGON_ACCELERATOR
+                val ggufFile = remember { hexagonModelFile(this@GenUiSdkDemoActivity) }
+                var importingGguf by remember { mutableStateOf(false) }
+                var ggufImportError by rememberSaveable { mutableStateOf<String?>(null) }
+                val importScope = rememberCoroutineScope()
+                val ggufPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                    if (uri != null) {
+                        importingGguf = true
+                        ggufImportError = null
+                        importScope.launch {
+                            try {
+                                importHexagonModel(this@GenUiSdkDemoActivity, uri)
+                                trainedModelCheckRevision++
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                ggufImportError = e.message ?: "GGUF import failed."
+                            } finally {
+                                importingGguf = false
+                            }
+                        }
+                    }
+                }
+                val gemma270Readiness = remember(useHexagon, gemma270ModelPath, trainedModelCheckRevision) {
+                    if (useHexagon) hexagonModelReadiness(ggufFile) else gemma270ModelReadiness(gemma270ModelPath)
                 }
                 var modelSetupVisible by rememberSaveable { mutableStateOf(false) }
                 val selectedTrainedModelPath = if (
@@ -380,7 +405,7 @@ class GenUiSdkDemoActivity : ComponentActivity() {
                             officialModelSource = gemmaModelSource,
                             managedOfficialModelReady = managedReadyFile != null,
                             trainedModelReady = trainedModelReadiness.usable,
-                            gemma270ModelReady = gemma270Readiness.usable,
+                            gemma270ModelReady = gemma270Readiness.usable && !(useHexagon && importingGguf),
                             structuredInput = structuredInput,
                         )
                         if (editorVisible) {
@@ -631,7 +656,7 @@ class GenUiSdkDemoActivity : ComponentActivity() {
                                         } else if (e2bModelChoice == E2bModelChoice.TRAINED_GEMMA3_270M) {
                                             Text("Gemma 270M runtime", style = MaterialTheme.typography.titleSmall)
                                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                listOf("CPU", "GPU").forEach { accelerator ->
+                                                listOf("CPU", "GPU", HEXAGON_ACCELERATOR).forEach { accelerator ->
                                                     FilterChip(
                                                         selected = gemma270Accelerator == accelerator,
                                                         onClick = {
@@ -641,25 +666,40 @@ class GenUiSdkDemoActivity : ComponentActivity() {
                                                         },
                                                         enabled = !working,
                                                         modifier = Modifier.testTag("gemma270_accelerator_$accelerator"),
-                                                        label = { Text(if (accelerator == "CPU") "CPU" else "GPU · experimental") },
+                                                        label = { Text(when (accelerator) {
+                                                            HEXAGON_ACCELERATOR -> "Hexagon NPU · GGUF"
+                                                            "CPU" -> "CPU"
+                                                            else -> "GPU · experimental"
+                                                        }) },
                                                     )
                                                 }
                                             }
-                                            Text(
-                                                "CPU is recommended for this package. GPU produced invalid output in testing. " +
-                                                    "MTP is not supported. Raw output and source-fidelity warnings remain available.",
-                                                style = MaterialTheme.typography.bodySmall,
-                                            )
-                                            OutlinedTextField(
-                                                gemma270ModelPath,
-                                                {
-                                                    gemma270ModelPath = it
-                                                    preferences.edit().putString(PREFERENCE_GEMMA270_MODEL_PATH, it).apply()
-                                                },
-                                                modifier = Modifier.fillMaxWidth().testTag("gemma270_model_path"),
-                                                label = { Text("Gemma 270M .litertlm model path") },
-                                                singleLine = true,
-                                            )
+                                            if (useHexagon) {
+                                                Text("llama.cpp · Q8_0 · 5,120-token context · up to 4,000 output tokens · MTP off",
+                                                    style = MaterialTheme.typography.bodySmall)
+                                                OutlinedButton(
+                                                    onClick = { ggufPicker.launch(arrayOf("*/*")) },
+                                                    enabled = !working && !importingGguf,
+                                                    modifier = Modifier.testTag("gemma270_import_gguf"),
+                                                ) { Text(if (importingGguf) "Verifying GGUF…" else "Import GGUF") }
+                                                ggufImportError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                                            } else {
+                                                Text(
+                                                    "CPU is recommended for this package. GPU produced invalid output in testing. " +
+                                                        "MTP is not supported. Raw output and source-fidelity warnings remain available.",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                )
+                                                OutlinedTextField(
+                                                    gemma270ModelPath,
+                                                    {
+                                                        gemma270ModelPath = it
+                                                        preferences.edit().putString(PREFERENCE_GEMMA270_MODEL_PATH, it).apply()
+                                                    },
+                                                    modifier = Modifier.fillMaxWidth().testTag("gemma270_model_path"),
+                                                    label = { Text("Gemma 270M .litertlm model path") },
+                                                    singleLine = true,
+                                                )
+                                            }
                                             Text(gemma270Readiness.message,
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = if (gemma270Readiness.usable) MaterialTheme.colorScheme.onSurface
@@ -816,12 +856,13 @@ class GenUiSdkDemoActivity : ComponentActivity() {
                                             }
                                             trainedSelectionForRun.modelPath
                                         } else if (e2bModelChoiceForRun == E2bModelChoice.TRAINED_GEMMA3_270M) {
-                                            val readiness = gemma270ModelReadiness(gemma270ModelPath)
+                                            val readiness = if (useHexagon) hexagonModelReadiness(ggufFile)
+                                                else gemma270ModelReadiness(gemma270ModelPath)
                                             if (!readiness.usable) {
                                                 status = readiness.message
                                                 return@Button
                                             }
-                                            gemma270ModelPath.trim()
+                                            if (useHexagon) ggufFile.absolutePath else gemma270ModelPath.trim()
                                         } else {
                                             officialModelPath
                                         }
@@ -1255,7 +1296,7 @@ private fun GenerationMetricsPanel(metrics: GenerationMetricsUiState) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        "Prefill/decode rates and TTFT come from LiteRT. Durations are token count " +
+                        "Prefill/decode rates and time to first token come from the selected runtime when available. Durations are token count " +
                             "divided by the matching native rate. When available, acceptance comes " +
                             "from LiteRT's engine counter after engine retirement.",
                         style = MaterialTheme.typography.bodySmall,

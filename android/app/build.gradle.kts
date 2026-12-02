@@ -265,6 +265,7 @@ val stageGenUiCompatibleLegacyJni by tasks.registering(Sync::class) {
     // The AAR owns these three libraries. Keep the original reference files intact,
     // and avoid nondeterministic pickFirst selection between different versions.
     from("src/main/jniLibs")
+    from(zipTree("third_party/llama-hexagon/runtime-b12079.zip"))
     exclude("**/libLiteRt.so", "**/libLiteRtOpenClAccelerator.so", "**/libLiteRtTopKOpenClSampler.so")
     into(genUiCompatibleLegacyJni)
 }
@@ -414,6 +415,10 @@ android {
     packaging {
         jniLibs {
             excludes += "**/libLiteRtClGlAccelerator.so"
+            // The OS launches the app's llama.cpp worker from nativeLibraryDir;
+            // FastRPC must also open the V81 DSP image as a real file.
+            if (!genUiSdkOnlyNative) useLegacyPackaging = true
+            keepDebugSymbols += "**/libggml-htp-v81.so"
         }
     }
 

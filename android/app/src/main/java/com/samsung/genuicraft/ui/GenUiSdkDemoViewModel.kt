@@ -34,6 +34,7 @@ internal class GenUiSdkDemoViewModel(application: Application) : AndroidViewMode
     var workspaceRevision by mutableStateOf(0L)
         private set
     private var activeProvider: GenUiProvider? = null
+    val lastHexagonCompletion get() = (activeProvider as? HexagonGemma270Provider)?.lastCompletion
     private var activeProviderKey: String? = null
     private var activeJob: Job? = null
     private val streamHandler = Handler(Looper.getMainLooper())
@@ -128,6 +129,7 @@ internal class GenUiSdkDemoViewModel(application: Application) : AndroidViewMode
         // Injectable provider keeps lifecycle tests independent of network or native model timing.
         providerFactory: () -> GenUiProvider = {
             createSdkDemoProvider(
+                getApplication<Application>(),
                 e2bModelChoiceForRun, modelPathForRun, metricsForRun, mtpForRun, gpuPrecisionForRun,
                 gemma270AcceleratorForRun,
             )
@@ -150,7 +152,8 @@ internal class GenUiSdkDemoViewModel(application: Application) : AndroidViewMode
                 Gemma4GpuPrecision.FP16_CORRECTED -> "Requested GPU FP16 (corrected)"
             }
         } else if (e2bModelChoiceForRun == E2bModelChoice.TRAINED_GEMMA3_270M) {
-            "INT8 weights · requested $gemma270AcceleratorForRun · MTP unsupported"
+            if (gemma270AcceleratorForRun == HEXAGON_ACCELERATOR) "Q8_0 · requested Hexagon NPU · MTP off"
+            else "INT8 weights · requested $gemma270AcceleratorForRun · MTP unsupported"
         } else null
         working = true
         editorVisible = false
@@ -410,7 +413,8 @@ internal class GenUiSdkDemoViewModel(application: Application) : AndroidViewMode
     }
 }
 
-private fun createSdkDemoProvider(
+internal fun createSdkDemoProvider(
+    context: android.content.Context,
     e2bModelChoiceForRun: E2bModelChoice,
     modelPathForRun: String,
     metricsForRun: Boolean,
@@ -418,7 +422,9 @@ private fun createSdkDemoProvider(
     gpuPrecisionForRun: Gemma4GpuPrecision,
     gemma270AcceleratorForRun: String,
 ): GenUiProvider = if (e2bModelChoiceForRun == E2bModelChoice.TRAINED_GEMMA3_270M) {
-    Gemma270MProvider(GenUiModelProfiles.trainedGemma270M(
+    if (gemma270AcceleratorForRun == HEXAGON_ACCELERATOR) {
+        HexagonGemma270Provider(context, java.io.File(modelPathForRun), metricsForRun)
+    } else Gemma270MProvider(GenUiModelProfiles.trainedGemma270M(
         modelPathForRun, enableMetrics = metricsForRun, accelerator = gemma270AcceleratorForRun,
     ))
 } else {
