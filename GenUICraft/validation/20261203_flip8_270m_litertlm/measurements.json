@@ -1,0 +1,480 @@
+{
+  "device": "Galaxy Z Flip8 SM-F776U / SM8850",
+  "mtp": false,
+  "checkpoint_step": 6400,
+  "model_sha256": {
+    "portable_w8": "74f44024287f1073d53de486f0befd7eb9abf5b93ad2df1e86d0416af64b1bd4",
+    "sm8850_aot": "d45e4dadbe63622ba05cd20dcf415d9c610a6cb2cfcfba8ae4eca20cbda80446"
+  },
+  "runtime": {
+    "java_0181": "LiteRT-LM Android 0.18.1 JNI",
+    "c_0191": "LiteRT-LM 0.19.1 C harness, C API 1.0.0"
+  },
+  "weather_fixture": {
+    "case": "BXP-001",
+    "prompt_sha256": "6b8fd080a8a649c516a348fe51d2c55ba49d7c98f844588c85cc672fee14008e",
+    "token_ids_sha256": "1f78e2ff31354222930eb0dd890a1402fc0160940cd1cabd1806b4628a4fcb16",
+    "prompt_tokens": 382,
+    "scorer": "raw v5.4"
+  },
+  "fixed_protocol": {
+    "input_tokens": 512,
+    "output_tokens": 256,
+    "c_input": "native forced-length benchmark mode",
+    "java_input": "repeated apple text; EOS and end-of-turn suppressed",
+    "warmup_turns": 1,
+    "measured_turns": 2
+  },
+  "fixed": [
+    {
+      "source": "existing_v1/fixed-npu",
+      "summary_sha256": "be96f46bc8d81fbb68a63534cbd3211b5da16854dbc0516f1ef30c5cff55e59c",
+      "runtime": "c_0191",
+      "model": "sm8850_aot",
+      "requested_backend": "npu",
+      "verified_delegate": "Qualcomm QNN HTP",
+      "context": 8192,
+      "sampler": "greedy",
+      "thermal_before": 3,
+      "thermal_after": 4,
+      "engine_init_s": 10.457272496,
+      "turns": [
+        {
+          "warmup": true,
+          "input": 512,
+          "output": 256,
+          "prefill_tps": 16.29295122,
+          "decode_tps": 4.032484103,
+          "ttft_s": 31.672618327,
+          "wall_s": 95.078908036
+        },
+        {
+          "warmup": false,
+          "input": 512,
+          "output": 256,
+          "prefill_tps": 2074.538971294,
+          "decode_tps": 31.822325155,
+          "ttft_s": 0.278226302,
+          "wall_s": 8.460139684
+        },
+        {
+          "warmup": false,
+          "input": 512,
+          "output": 256,
+          "prefill_tps": 2059.227509677,
+          "decode_tps": 31.744953488,
+          "ttft_s": 0.280137997,
+          "wall_s": 8.481899215
+        }
+      ],
+      "measured_median_decode_tps": 31.7836393215
+    },
+    {
+      "source": "java/fixed-cpu-1796243718793941100",
+      "summary_sha256": "a1ad7f88029a4e390f0859782c71c60d5c34b2cf5f2d1bc93465a77d74a51e89",
+      "runtime": "java_0181",
+      "model": "portable_w8",
+      "requested_backend": "cpu",
+      "verified_delegate": "XNNPACK",
+      "context": 8192,
+      "sampler": "top_k_1",
+      "thermal_before": 3,
+      "thermal_after": 3,
+      "engine_init_s": 1.43476,
+      "turns": [
+        {
+          "warmup": true,
+          "input": 512,
+          "output": 256,
+          "prefill_tps": 526.73029,
+          "decode_tps": 39.89353,
+          "ttft_s": 0.9971,
+          "wall_s": 7.396297,
+          "raw_sha256": "653b07d66f6e07cdb99b7aedc1320c7540ff97ca34aca3c24666b74bacf46b7b"
+        },
+        {
+          "warmup": false,
+          "input": 512,
+          "output": 256,
+          "prefill_tps": 650.84711,
+          "decode_tps": 39.84926,
+          "ttft_s": 0.81176,
+          "wall_s": 7.219499,
+          "raw_sha256": "653b07d66f6e07cdb99b7aedc1320c7540ff97ca34aca3c24666b74bacf46b7b"
+        },
+        {
+          "warmup": false,
+          "input": 512,
+          "output": 256,
+          "prefill_tps": 652.18369,
+          "decode_tps": 35.52674,
+          "ttft_s": 0.8132,
+          "wall_s": 7.9972650000000005,
+          "raw_sha256": "653b07d66f6e07cdb99b7aedc1320c7540ff97ca34aca3c24666b74bacf46b7b"
+        }
+      ],
+      "measured_median_decode_tps": 37.688
+    },
+    {
+      "source": "java/fixed-gpu-1796243921486870500",
+      "summary_sha256": "010305bdf58e056f46259bca4633cebaee15a8ecc7f2f6d8da81efe040442441",
+      "runtime": "java_0181",
+      "model": "portable_w8",
+      "requested_backend": "gpu",
+      "verified_delegate": "OpenCL",
+      "context": 8192,
+      "sampler": "top_k_1",
+      "thermal_before": 2,
+      "thermal_after": 4,
+      "engine_init_s": 2.054964,
+      "turns": [
+        {
+          "warmup": true,
+          "input": 512,
+          "output": 256,
+          "prefill_tps": 544.12298,
+          "decode_tps": 9.93815,
+          "ttft_s": 1.04159,
+          "wall_s": 26.705662,
+          "raw_sha256": "424673f8e96303e4211ad22c3d9cdadfa88dda953cb4dbfdedfaabcdafd4ef62"
+        },
+        {
+          "warmup": false,
+          "input": 512,
+          "output": 256,
+          "prefill_tps": 194.35617,
+          "decode_tps": 8.03476,
+          "ttft_s": 2.7588,
+          "wall_s": 34.50286,
+          "raw_sha256": "424673f8e96303e4211ad22c3d9cdadfa88dda953cb4dbfdedfaabcdafd4ef62"
+        },
+        {
+          "warmup": false,
+          "input": 512,
+          "output": 256,
+          "prefill_tps": 191.30357,
+          "decode_tps": 8.12687,
+          "ttft_s": 2.79942,
+          "wall_s": 34.183488,
+          "raw_sha256": "424673f8e96303e4211ad22c3d9cdadfa88dda953cb4dbfdedfaabcdafd4ef62"
+        }
+      ],
+      "measured_median_decode_tps": 8.080815000000001
+    },
+    {
+      "source": "java/fixed-gpu-1796244155840123300",
+      "summary_sha256": "7e9bdcb6759debf5aae8d17a4855954462adfa4bd686691b783c12523779e602",
+      "runtime": "java_0181",
+      "model": "portable_w8",
+      "requested_backend": "gpu",
+      "verified_delegate": "OpenCL",
+      "context": 5120,
+      "sampler": "top_k_1",
+      "thermal_before": 3,
+      "thermal_after": 3,
+      "engine_init_s": 3.493572,
+      "turns": [
+        {
+          "warmup": true,
+          "input": 512,
+          "output": 256,
+          "prefill_tps": 685.88853,
+          "decode_tps": 19.75635,
+          "ttft_s": 0.79709,
+          "wall_s": 13.711517,
+          "raw_sha256": "424673f8e96303e4211ad22c3d9cdadfa88dda953cb4dbfdedfaabcdafd4ef62"
+        },
+        {
+          "warmup": false,
+          "input": 512,
+          "output": 256,
+          "prefill_tps": 767.66361,
+          "decode_tps": 19.43106,
+          "ttft_s": 0.71842,
+          "wall_s": 13.846482,
+          "raw_sha256": "424673f8e96303e4211ad22c3d9cdadfa88dda953cb4dbfdedfaabcdafd4ef62"
+        },
+        {
+          "warmup": false,
+          "input": 512,
+          "output": 256,
+          "prefill_tps": 707.72123,
+          "decode_tps": 19.7084,
+          "ttft_s": 0.77419,
+          "wall_s": 13.716621,
+          "raw_sha256": "424673f8e96303e4211ad22c3d9cdadfa88dda953cb4dbfdedfaabcdafd4ef62"
+        }
+      ],
+      "measured_median_decode_tps": 19.56973
+    },
+    {
+      "source": "new_fp32_cpu_v3/fixed-cpu",
+      "summary_sha256": "a56e36afa7e5aa742805ab8960df9d57dd8b45e078a4e15b2f83a2d5a3dba0a9",
+      "runtime": "c_0191",
+      "model": "portable_w8",
+      "requested_backend": "cpu",
+      "verified_delegate": "XNNPACK",
+      "context": 8192,
+      "sampler": "top_k_1",
+      "thermal_before": 3,
+      "thermal_after": 3,
+      "engine_init_s": 2.08239802,
+      "turns": [
+        {
+          "warmup": true,
+          "input": 512,
+          "output": 256,
+          "prefill_tps": 473.058809274,
+          "decode_tps": 32.519540967,
+          "ttft_s": 1.113068605,
+          "wall_s": 8.955231715
+        },
+        {
+          "warmup": false,
+          "input": 512,
+          "output": 256,
+          "prefill_tps": 462.054289617,
+          "decode_tps": 28.340009224,
+          "ttft_s": 1.1433807,
+          "wall_s": 10.141802132
+        },
+        {
+          "warmup": false,
+          "input": 512,
+          "output": 256,
+          "prefill_tps": 383.31930895,
+          "decode_tps": 21.703121755,
+          "ttft_s": 1.381777362,
+          "wall_s": 13.13181911
+        }
+      ],
+      "measured_median_decode_tps": 25.0215654895
+    },
+    {
+      "source": "new_fp32_v2/fixed-gpu",
+      "summary_sha256": "2e20bdc7004f7d97784391c23033d59f803b994c01ce34a4edd3f7886d7d7ee6",
+      "runtime": "c_0191",
+      "model": "portable_w8",
+      "requested_backend": "gpu",
+      "verified_delegate": "OpenCL",
+      "context": 8192,
+      "sampler": "top_k_1",
+      "thermal_before": 4,
+      "thermal_after": 4,
+      "engine_init_s": 6.154718644,
+      "turns": [
+        {
+          "warmup": true,
+          "input": 512,
+          "output": 256,
+          "prefill_tps": 195.837738902,
+          "decode_tps": 11.496321811,
+          "ttft_s": 2.701393613,
+          "wall_s": 24.883262178
+        },
+        {
+          "warmup": false,
+          "input": 512,
+          "output": 256,
+          "prefill_tps": 199.707528792,
+          "decode_tps": 11.988863153,
+          "ttft_s": 2.647159858,
+          "wall_s": 23.918257074
+        },
+        {
+          "warmup": false,
+          "input": 512,
+          "output": 256,
+          "prefill_tps": 199.374791883,
+          "decode_tps": 11.983729547,
+          "ttft_s": 2.651474235,
+          "wall_s": 23.931396085
+        }
+      ],
+      "measured_median_decode_tps": 11.98629635
+    }
+  ],
+  "weather": [
+    {
+      "source": "existing_v1/weather-npu",
+      "summary_sha256": "0d50363b56a3c44ece4675e0bc99b71f5b0ed5af8b9d6307df850cf923c330fc",
+      "runtime": "c_0191",
+      "model": "sm8850_aot",
+      "requested_backend": "npu",
+      "verified_delegate": "Qualcomm QNN HTP",
+      "context": 8192,
+      "sampler": "greedy",
+      "thermal_before": 4,
+      "thermal_after": 4,
+      "engine_init_s": 3.355939426,
+      "turns": [
+        {
+          "warmup": false,
+          "input": 382,
+          "output": 199,
+          "prefill_tps": 1710.186924505,
+          "decode_tps": 30.956866649,
+          "ttft_s": 0.255670407,
+          "wall_s": 6.823151299
+        }
+      ],
+      "raw_v5_4": 0.0,
+      "raw_strict_valid": false,
+      "raw_utf8_bytes": 708,
+      "raw_sha256": "83eeb3c39ed9a8b46df4a771142a6b8d3b845f234cd7527c1868ad1a94317e92"
+    },
+    {
+      "source": "java/weather-cpu-1796243807848481100",
+      "summary_sha256": "1702c4f35df55891cbf52be243e0ec577d901a6e148e13ec5cc2101fe9f61fe4",
+      "runtime": "java_0181",
+      "model": "portable_w8",
+      "requested_backend": "cpu",
+      "verified_delegate": "XNNPACK",
+      "context": 8192,
+      "sampler": "top_k_1",
+      "thermal_before": 3,
+      "thermal_after": 3,
+      "engine_init_s": 1.154327,
+      "turns": [
+        {
+          "warmup": false,
+          "input": 382,
+          "output": 274,
+          "prefill_tps": 617.94034,
+          "decode_tps": 45.88608,
+          "ttft_s": 0.63998,
+          "wall_s": 6.5918090000000005
+        }
+      ],
+      "raw_v5_4": 0.0,
+      "raw_strict_valid": false,
+      "raw_utf8_bytes": 1071,
+      "raw_sha256": "ef34c825f477f9fe2fc3a4e3cba6aed5f79252d665c49b1ed6778424e4504067"
+    },
+    {
+      "source": "java/weather-gpu-1796243864352210400",
+      "summary_sha256": "12740b639ab7c4d0f6db489571e5c52efa4ad5a8077e32931cfe6a85133b0f08",
+      "runtime": "java_0181",
+      "model": "portable_w8",
+      "requested_backend": "gpu",
+      "verified_delegate": "OpenCL",
+      "context": 8192,
+      "sampler": "top_k_1",
+      "thermal_before": 2,
+      "thermal_after": 2,
+      "engine_init_s": 1.6471289999999998,
+      "turns": [
+        {
+          "warmup": false,
+          "input": 382,
+          "output": 269,
+          "prefill_tps": 1013.37782,
+          "decode_tps": 41.43018,
+          "ttft_s": 0.40109,
+          "wall_s": 6.87197
+        }
+      ],
+      "raw_v5_4": 94.39717460534527,
+      "raw_strict_valid": true,
+      "raw_utf8_bytes": 982,
+      "raw_sha256": "9a9cf5a347baf8b32b18e59b026e4d6546b9291945ae0905f0b83533a3444400"
+    },
+    {
+      "source": "java/weather-gpu-1796244080528054100",
+      "summary_sha256": "ec8d21ad78f5c2abfce9015ef55ac6afe3cd9e82409a59c51648bbe86d59c6e5",
+      "runtime": "java_0181",
+      "model": "portable_w8",
+      "requested_backend": "gpu",
+      "verified_delegate": "OpenCL",
+      "context": 5120,
+      "sampler": "top_k_1",
+      "thermal_before": 4,
+      "thermal_after": 3,
+      "engine_init_s": 5.689129,
+      "turns": [
+        {
+          "warmup": false,
+          "input": 382,
+          "output": 269,
+          "prefill_tps": 269.10027,
+          "decode_tps": 14.35467,
+          "ttft_s": 1.48921,
+          "wall_s": 20.165828
+        }
+      ],
+      "raw_v5_4": 94.39717460534527,
+      "raw_strict_valid": true,
+      "raw_utf8_bytes": 982,
+      "raw_sha256": "9a9cf5a347baf8b32b18e59b026e4d6546b9291945ae0905f0b83533a3444400"
+    },
+    {
+      "source": "new_fp32_cpu_v3/weather-cpu",
+      "summary_sha256": "5f6cfaee8ce7660f9a16504233a6a507f65a65abb4174eb25ba11f37651b068e",
+      "runtime": "c_0191",
+      "model": "portable_w8",
+      "requested_backend": "cpu",
+      "verified_delegate": "XNNPACK",
+      "context": 8192,
+      "sampler": "top_k_1",
+      "thermal_before": 3,
+      "thermal_after": 3,
+      "engine_init_s": 3.321416874,
+      "turns": [
+        {
+          "warmup": false,
+          "input": 382,
+          "output": 274,
+          "prefill_tps": 273.327422797,
+          "decode_tps": 21.114438773,
+          "ttft_s": 1.444952152,
+          "wall_s": 14.377550359
+        }
+      ],
+      "raw_v5_4": 0.0,
+      "raw_strict_valid": false,
+      "raw_utf8_bytes": 1071,
+      "raw_sha256": "ef34c825f477f9fe2fc3a4e3cba6aed5f79252d665c49b1ed6778424e4504067"
+    },
+    {
+      "source": "new_fp32_v2/weather-gpu",
+      "summary_sha256": "c83195a140bae6b710aa48ae8bd5f18d7632e9550f0162e85ea9343c76693679",
+      "runtime": "c_0191",
+      "model": "portable_w8",
+      "requested_backend": "gpu",
+      "verified_delegate": "OpenCL",
+      "context": 8192,
+      "sampler": "top_k_1",
+      "thermal_before": 4,
+      "thermal_after": 3,
+      "engine_init_s": 3.370499738,
+      "turns": [
+        {
+          "warmup": false,
+          "input": 382,
+          "output": 269,
+          "prefill_tps": 192.531892129,
+          "decode_tps": 11.512726632,
+          "ttft_s": 2.07094727,
+          "wall_s": 25.352430772
+        }
+      ],
+      "raw_v5_4": 94.39717460534527,
+      "raw_strict_valid": true,
+      "raw_utf8_bytes": 982,
+      "raw_sha256": "9a9cf5a347baf8b32b18e59b026e4d6546b9291945ae0905f0b83533a3444400"
+    }
+  ],
+  "incompatible": [
+    {
+      "local_run": "new_portable_npu_v1/weather-npu",
+      "exit_code": 2,
+      "model": "portable_w8",
+      "backend": "npu",
+      "summary_sha256": "b7b2ce0d6a4d9fb734c93666632316006cc9b863e672618d8a99e7ba78a57521",
+      "error": [
+        "litert_lm_conversation_send_message(conversation, message, NULL, NULL, &reply) failed (13): INTERNAL: ERROR: [third_party/odml/litert_lm/runtime/executor/llm_litert_compiled_model_executor.cc:933]",
+        "└ Failed to invoke the compiled model"
+      ]
+    }
+  ]
+}
