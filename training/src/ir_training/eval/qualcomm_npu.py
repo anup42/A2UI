@@ -29,6 +29,8 @@ from ir_training.export.qualcomm_npu import (
     read_json,
 )
 from ir_training.export.qualcomm_parity import (
+    GPU_CONTROLS,
+    MAX_SCORE_DROP,
     QUALITY_IDS,
     check_gpu_quality,
     check_quality_stage,
@@ -102,10 +104,11 @@ def validate_export(folder: Path) -> tuple[dict, list[dict]]:
     return receipt, requests
 
 
-def check_device_quality(output: Path, trace: dict):
+def check_device_quality(output: Path, trace: dict, bound: dict):
     host = trace["quality"]["w8a16_split"]
     native = {}
-    for row in read_jsonl(output / "scored_predictions.jsonl"):
+    scored = list(read_jsonl(output / "scored_predictions.jsonl"))
+    for row in scored:
         key = row["id"]
         if key not in QUALITY_IDS:
             continue
@@ -118,6 +121,23 @@ def check_device_quality(output: Path, trace: dict):
                        "first_different_character_vs_w8a16": mismatch,
                        "host_v5_4": host[key]["v5_4"], "host_raw_valid": host[key]["raw_valid"]}
     (output / "native_quality_vs_host.json").write_text(json.dumps(native, indent=2) + "\n", encoding="utf-8")
+    control = read_json(GPU_CONTROLS)["native_bixby50"].get(bound.get("checkpoint_receipt_sha256"))
+    if control:
+        if bound["profile"] != control["profile"] or bound["requests_sha256"] != control["requests_sha256"]:
+            raise ValueError("Native Bixby50 GPU control prompt or model binding differs")
+        if [r["id"] for r in scored] != list(APPROVED_SOURCE_IDS):
+            raise ValueError("Native Bixby50 GPU comparison requires all 50 scored IDs in order")
+        metrics = [row["raw_metrics"] for row in scored]
+        scores = [m["generation_reward_v5_4"] for m in metrics]
+        if not all(math.isfinite(s) and 0 <= s <= 100 for s in scores):
+            raise ValueError("Invalid raw score in native Bixby50 comparison")
+        mean = math.fsum(scores) / len(scores)
+        strict = sum(m["schema_valid_strict"] is True for m in metrics)
+        comparison = {"gpu_control": control, "native_mean_raw_v5_4": mean, "native_strict_valid_count": strict}
+        (output / "native_bixby50_vs_gpu.json").write_text(json.dumps(comparison, indent=2) + "\n", encoding="utf-8")
+        if strict < control["strict_valid_count"] or control["mean_raw_v5_4"] - mean > MAX_SCORE_DROP:
+            raise ValueError(f"Native Bixby50 regressed against the same-checkpoint GPU control "
+                             f"(raw v5.4 {mean:.2f}, strict {strict}/50)")
     check_gpu_quality(trace.get("gpu_control"), native, "Android NPU")
     check_gpu_quality({"cases": host}, native, "Android NPU vs host W8/A16")
 
@@ -277,5 +297,5 @@ def test_on_device(
     if file_sha256(split) != bound["bixby50_split_sha256"]:
         raise ValueError("Prepared Bixby50 scoring context changed during evaluation")
     score_results(output / "results", output, requests, runtime, split)
-    check_device_quality(output, read_json(folder / PARITY))
+    check_device_quality(output, read_json(folder / PARITY), bound)
     return output / "aggregate_metrics.json"

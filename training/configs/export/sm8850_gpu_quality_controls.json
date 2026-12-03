@@ -1,4 +1,14 @@
 {
+  "native_bixby50": {
+    "507abcd1b7d823ea75f9ce26c9a7d705f156db3ba934e47cca2b2f20e6ba96ef": {
+      "profile": "270m",
+      "requests_sha256": "039e66b779370617ebe7304dbb0bfa24ec893f5350e768c5df09404051f77f2c",
+      "gpu_model_sha256": "74f44024287f1073d53de486f0befd7eb9abf5b93ad2df1e86d0416af64b1bd4",
+      "basis": "Same step-6400 checkpoint, Flip8 GPU portable W8, raw Bixby50; GenUICraft/validation/20261203_flip8_270m_cool_comparison/bixby_scores.csv",
+      "mean_raw_v5_4": 67.8061265621538,
+      "strict_valid_count": 37
+    }
+  },
   "507abcd1b7d823ea75f9ce26c9a7d705f156db3ba934e47cca2b2f20e6ba96ef": {
     "profile": "270m",
     "basis": "Earlier Fold8 compact W8 FP32 GPU release, same formatted prompts; checkpoint lineage unverified",

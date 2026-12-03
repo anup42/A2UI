@@ -641,6 +641,15 @@ def test_prepared_requests_use_recorded_split_outside_training_and_sft_template(
     assert proof["bixby50_split_sha256"] == cohorts["bixby50"]["split_sha256"]
     with pytest.raises(ValueError, match="2 prompt \\+ 4000 output"):
         npu.prepare_requests("270m", tmp_path, config, 4001)
+    assert npu.prepare_requests("270m", tmp_path, config, None)[2]["cache_length"] == 4096
+    # Preserve the late supervised calibration window even when it is longer than any holdout.
+    monkeypatch.setattr(npu, "training_calibration", lambda *args: (
+        [{"input_ids": [7] * 512, "answer_ids": [3] * 4097}], {}))
+    assert npu.prepare_requests("270m", tmp_path, config, None)[2]["cache_length"] == 4736
+    config["model"]["max_context_tokens"] = 4609
+    with pytest.raises(ValueError, match="Aligned static cache"):
+        npu.prepare_requests("270m", tmp_path, config, None)
+    config["model"]["max_context_tokens"] = 8192
     config["golden_eval"]["max_input_tokens"] = 1
     with pytest.raises(ValueError, match="prompt limit 1"):
         npu.prepare_requests("270m", tmp_path, config, 8192)

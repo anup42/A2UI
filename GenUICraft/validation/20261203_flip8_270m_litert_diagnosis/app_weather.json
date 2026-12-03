@@ -1,0 +1,48 @@
+[
+  {
+    "id": "BXP-001",
+    "runtime": "LiteRT-LM/Gemma3-270M/CPU",
+    "raw": "<a2ui>\nroot=Column([forecast,forecastNote,forecastList,caveat,forecastNoteList],gap=\"md\")\nforecast=Table(columns=[\"Date\",\"High (°C)\",\"Low (°C)\",\"Rain probability\"],rows=[[\"Wed, Sep 9\",\"31\",\"20\",\"57%\"],[\"Thu, Sep 10\",\"30\",\"21\",\"55%\"],[\"Fri, Sep 11\",\"30\",\"21\",\"55%\"]],domain=\"weather\",preferredPresentation=\"cards\")\nforecastNote=Text(\"AccuWeather’s Bengaluru forecast shows cloudy or sunny-interval conditions through the next three days, with the highest rain chance on Wednesday and continued shower/thunderstorm potential on Thursday and Friday.[7][14]\")\nforecastList=List(items=[\"Carry an umbrella or light rain jacket, especially for afternoon and evening plans.\",\"Plan outdoor activities earlier in the day, when conditions are more likely to stay drier and slightly cooler.\"])\ncaveat=Text(\"AccuWeather’s Bengaluru forecast shows cloudy or sunny-interval conditions through the next three days, with the highest rain chance on Wednesday and continued shower/thunderstorm potential on Thursday and Friday.[7][14]\")\nforecastNoteList=List(items=[\"Carry an umbrella or light rain jacket, especially for afternoon and evening plans.\",\"Plan outdoor activities earlier in the day, when conditions are more likely to stay drier and slightly cooler.\"])\n</a2ui>",
+    "prompt_sha256": "6b8fd080a8a649c516a348fe51d2c55ba49d7c98f844588c85cc672fee14008e",
+    "input_tokens": 382,
+    "output_tokens": 313,
+    "decode_tps": 34.062862761836506,
+    "skin_range_c": [
+      33.2,
+      33.8
+    ],
+    "peak_thermal_status": 0,
+    "raw_sha256": "0d07bed6e13db50478400c5d20973bcff09882d13b7f1b601c2a014704baeb3c",
+    "raw_v5_4": 92.7079504778852,
+    "strict_valid": true,
+    "repeat_decode_tps": 34.33112704553775,
+    "repeat_skin_range_c": [
+      30.9,
+      32.8
+    ],
+    "repeat_peak_thermal_status": 0
+  },
+  {
+    "id": "BXP-001",
+    "runtime": "LiteRT-LM/Gemma3-270M/GPU",
+    "raw": "<a2ui>\nroot=Column([forecast,forecastNote,forecastDetails,forecastNote2,forecastDetails2,forecastNote3,forecastDetails3],gap=\"md\")\nforecast=Table(columns=[\"Date\",\"High (°C)\",\"Low (°C)\",\"Rain probability\"],rows=[[\"Wed, Sep 9\",\"31\",\"20\",\"57%\"],[\"Thu, Sep 10\",\"30\",\"21\",\"55%\"],[\"Fri, Sep 11\",\"30\",\"21\",\"55%\"]],domain=\"weather\",preferredPresentation=\"cards\")\nforecastNote=Text(\"AccuWeather’s Bengaluru forecast shows cloudy or sunny-interval conditions through the next three days, with the highest rain chance on Wednesday and continued shower/thunderstorm potential on Thursday and Friday.[7][14]\")\nforecastDetails=List(items=[\"Carry an umbrella or light rain jacket, especially for afternoon and evening plans.\",\"Plan outdoor activities earlier in the day, when conditions are more likely to stay drier and slightly cooler.\"])\nforecastNote2=Text(\"\")\nforecastDetails2=Text(\"Forecast Note 2\")\nforecastNote3=Text(\"forecastDetails2\")\nforecastDetails3=Text(\"forecastDetails3\")\n</a2ui>",
+    "prompt_sha256": "6b8fd080a8a649c516a348fe51d2c55ba49d7c98f844588c85cc672fee14008e",
+    "input_tokens": 382,
+    "output_tokens": 268,
+    "decode_tps": 44.37450256772488,
+    "skin_range_c": [
+      32.5,
+      33.1
+    ],
+    "peak_thermal_status": 0,
+    "raw_sha256": "9a9cf5a347baf8b32b18e59b026e4d6546b9291945ae0905f0b83533a3444400",
+    "raw_v5_4": 94.39717460534527,
+    "strict_valid": true,
+    "repeat_decode_tps": 43.878444513110715,
+    "repeat_skin_range_c": [
+      30.5,
+      30.8
+    ],
+    "repeat_peak_thermal_status": 0
+  }
+]

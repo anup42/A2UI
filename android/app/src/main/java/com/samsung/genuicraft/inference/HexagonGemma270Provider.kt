@@ -85,10 +85,7 @@ internal class HexagonGemma270Provider(
         private set
 
     fun renderPrompt(prompt: GenUiPrompt): String {
-        require(prompt.user.startsWith("Create A2UI Express v1 GenUI IR for this response:\n\n")) {
-            "Select the trained Gemma 3 270M GenUICraft conversion profile."
-        }
-        return prefix + prompt.user.trim() + "<end_of_turn>\n<start_of_turn>model\n"
+        return renderStep6400Prompt(prefix, prompt)
     }
 
     override suspend fun generate(prompt: GenUiPrompt): GenUiModelOutput = withContext(Dispatchers.IO) {

@@ -14,14 +14,11 @@ from ir_training.generation_policy import closing_sentinel_end
 
 QUALITY_IDS = ("BXP-001", "BXP-017", "BXP-033")
 MAX_SCORE_DROP = 5.0  # Absolute raw v5.4 points across the fixed smoke cohort.
+GPU_CONTROLS = Path(__file__).resolve().parents[3] / "configs/export/sm8850_gpu_quality_controls.json"
 
 
 def gpu_control(profile, receipt, source, requests):
-    path = (
-        Path(__file__).resolve().parents[3]
-        / "configs/export/sm8850_gpu_quality_controls.json"
-    )
-    control = json.loads(path.read_text(encoding="utf-8")).get(receipt)
+    control = json.loads(GPU_CONTROLS.read_text(encoding="utf-8")).get(receipt)
     if control is not None:
         if profile != control["profile"] or (
             profile == "e2b"

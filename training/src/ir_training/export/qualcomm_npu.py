@@ -230,7 +230,7 @@ def _calibrate_answers(original, calibration, *args, **kwargs):
     return result
 
 
-def prepare_requests(profile: str, checkpoint: Path, config: dict, cache_length: int):
+def prepare_requests(profile: str, checkpoint: Path, config: dict, cache_length: int | None):
     from ir_training.eval.prepared_contract import (
         verify_golden_preparation,
         verify_loaded_evaluation_tokenizer,
@@ -283,11 +283,13 @@ def prepare_requests(profile: str, checkpoint: Path, config: dict, cache_length:
             examples=[row["messages"] for row in rows],
         )
     max_new = OUTPUT_TOKENS
-    if cache_length > int(model["max_context_tokens"]):
+    context_limit = int(model["max_context_tokens"])
+    ceiling = context_limit if cache_length is None else cache_length
+    if ceiling > context_limit:
         raise ValueError(
             "Requested static cache exceeds the checkpoint's trained model context"
         )
-    if max_new <= 0 or max_new >= cache_length:
+    if max_new <= 0 or max_new >= ceiling:
         raise ValueError(
             f"NPU evaluation requires {max_new} new tokens plus room for the prompt"
         )
@@ -297,15 +299,22 @@ def prepare_requests(profile: str, checkpoint: Path, config: dict, cache_length:
             row, tokenizer=tokenizer, include_assistant=False
         )
         ids = list(tokenizer(prompt, add_special_tokens=False)["input_ids"])
-        if not ids or len(ids) > max_prompt or len(ids) + max_new > cache_length:
+        if not ids or len(ids) > max_prompt or len(ids) + max_new > ceiling:
             raise ValueError(
                 f"{row['id']} requires {len(ids)} prompt + {max_new} output tokens "
-                f"(prompt limit {max_prompt}, cache {cache_length})"
+                f"(prompt limit {max_prompt}, cache {ceiling})"
             )
         requests.append({"id": row["id"], "prompt": prompt, "input_ids": ids})
     calibration, calibration_proof = training_calibration(
-        prepared, manifest, adapter, tokenizer, cache_length, reserved_paths
+        prepared, manifest, adapter, tokenizer, ceiling, reserved_paths
     )
+    if cache_length is None:
+        required = max(len(r["input_ids"]) + max_new for r in requests)
+        for row in calibration:
+            required = max(required, len(row["input_ids"]) + len(row["answer_ids"]))
+        cache_length = (required + 127) // 128 * 128
+        if cache_length > context_limit:
+            raise ValueError("Aligned static cache exceeds the checkpoint's trained model context")
     return (
         requests,
         calibration,
@@ -682,7 +691,7 @@ def export_checkpoint(
     checkpoint: Path,
     training_config: Path,
     output: Path,
-    cache_length: int,
+    cache_length: int | None,
     retained_export_report: Path | None = None,
     mobile_qparams: Path | None = None,
 ) -> Path:
@@ -701,7 +710,9 @@ def export_checkpoint(
         training_config.resolve(),
         output.resolve(),
     )
-    if output.is_relative_to(checkpoint) or cache_length <= 128 or cache_length % 128:
+    if output.is_relative_to(checkpoint) or (
+        cache_length is not None and (cache_length <= 128 or cache_length % 128)
+    ):
         raise ValueError(
             "Use a separate output directory and a static cache length divisible by 128"
         )
@@ -712,6 +723,7 @@ def export_checkpoint(
         requests, calibration, limits = prepare_requests(
             profile, checkpoint, config, cache_length
         )
+        cache_length = limits["cache_length"]
         prepare_model, qat_identity = bind_qat_model(
             profile, checkpoint, config, retained_export_report, mobile_qparams)
         probe = requests[0]

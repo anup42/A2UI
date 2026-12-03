@@ -22,7 +22,8 @@ def main():
         type=Path,
         help="Use a relocated copy of the bound training config",
     )
-    export.add_argument("--cache-length", type=int, default=8192)
+    export.add_argument("--cache-length", default="8192", metavar="TOKENS|auto",
+                        help="Static graph capacity or auto to fit Bixby50 and full training calibration rows")
     export.add_argument("--retained-export-report", type=Path,
                         help="E2B retained GPU export receipt, beside its signed-off LiteRT-LM")
     export.add_argument("--mobile-qparams", type=Path,
@@ -38,6 +39,10 @@ def main():
     test.add_argument("--adb", default="adb")
     args = parser.parse_args()
     if args.action == "export":
+        try:
+            cache_length = None if args.cache_length == "auto" else int(args.cache_length)
+        except ValueError:
+            parser.error("--cache-length must be a token count or auto")
         config = args.training_config
         if config is None:
             receipt, field = (
@@ -47,7 +52,7 @@ def main():
             )
             config = Path(read_json(args.checkpoint / receipt)[field])
         result = export_checkpoint(
-            args.profile, args.checkpoint, config, args.output_dir, args.cache_length,
+            args.profile, args.checkpoint, config, args.output_dir, cache_length,
             args.retained_export_report, args.mobile_qparams,
         )
     else:

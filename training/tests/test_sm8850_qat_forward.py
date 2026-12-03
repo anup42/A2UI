@@ -304,10 +304,42 @@ def test_quality_control_preserves_working_gpu_behavior_even_when_all_host_stage
     ]
     npu.write_jsonl(tmp_path / "scored_predictions.jsonl", rows)
     with pytest.raises(ValueError, match="regressed against GPU control"):
-        check_device_quality(tmp_path, trace)
+        check_device_quality(tmp_path, trace, {})
     report = json.loads((tmp_path / "native_quality_vs_host.json").read_text())
     assert report["BXP-001"]["first_different_character_vs_w8a16"] == 0
     assert report["BXP-001"]["host_raw_valid"] and not report["BXP-001"]["raw_valid"]
+
+
+def test_all_50_gpu_control_accepts_actual_gpu_and_rejects_actual_npu(tmp_path):
+    import csv
+
+    from ir_training.eval.qualcomm_npu import check_device_quality
+
+    controls = npu.read_json(parity.GPU_CONTROLS)["native_bixby50"]
+    receipt, control = next(iter(controls.items()))
+    bound = {"profile": "270m", "checkpoint_receipt_sha256": receipt,
+             "requests_sha256": control["requests_sha256"]}
+    fixture = Path(__file__).resolve().parents[2] / "GenUICraft/validation/20261203_flip8_270m_cool_comparison/bixby_scores.csv"
+    with fixture.open(encoding="utf-8") as stream:
+        results = list(csv.DictReader(stream))
+    host = {key: {"text": "", "v5_4": 0, "raw_valid": False} for key in parity.QUALITY_IDS}
+    trace = {"quality": {"w8a16_split": host}}
+    for backend in ("litert_gpu", "litert_npu"):
+        rows = [{"id": r["id"], "raw_generated_text": "", "raw_metrics": {
+            "schema_valid_strict": r["strict_raw"] == "True", "generation_reward_v5_4": float(r["raw_v5_4"])}}
+                for r in results if r["backend"] == backend]
+        assert len(rows) == 50
+        npu.write_jsonl(tmp_path / "scored_predictions.jsonl", rows)
+        if backend == "litert_gpu":
+            check_device_quality(tmp_path, trace, bound)
+        else:
+            with pytest.raises(ValueError, match="25.01, strict 14/50"):
+                check_device_quality(tmp_path, trace, bound)
+    with pytest.raises(ValueError, match="binding differs"):
+        check_device_quality(tmp_path, trace, {**bound, "requests_sha256": "different"})
+    npu.write_jsonl(tmp_path / "scored_predictions.jsonl", rows[:-1])
+    with pytest.raises(ValueError, match="all 50 scored IDs"):
+        check_device_quality(tmp_path, trace, bound)
 
 
 def test_real_weather_scorer_rejects_repetition_and_scores_the_raw_program():

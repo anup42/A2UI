@@ -31,6 +31,7 @@ TRAIN270=$("$NPU_PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["pl
 
 "$NPU_PY" training/scripts/gemma_sm8850_npu.py export --profile 270m \
   --checkpoint "$TRAIN270/fit/training/best_golden_checkpoint" \
+  --cache-length auto \
   --output-dir outputs/npu-qairt250-v3/270m
 
 "$NPU_PY" training/scripts/gemma_sm8850_npu.py export --profile e2b \
@@ -43,7 +44,7 @@ If the 270M checkpoint is already located, pass that directory directly to `--ch
 
 For E2B keep the original GPU LiteRT-LM beside its export report. The exporter verifies its SHA-256, the merge receipt, the W2/W4 buffer hashes and the scale sidecar. If the mobile seed has moved, add `--mobile-qparams path/to/mobile_qparams.json` and keep the matching scale safetensors beside it.
 
-Each scored response can generate **up to 4,000 new tokens** and can end earlier at a stop token. The default compiled cache holds 8,192 prompt and output tokens combined. Every frozen prompt must fit its training prompt limit and leave 4,000 slots in the cache. The exporter checks the actual token IDs for all 50 prompts. A larger `--cache-length` must be a multiple of 128 within the trained model context.
+Each scored response can generate **up to 4,000 new tokens** and can end earlier at a stop token. For the 270M Bixby50 build above, `--cache-length auto` compiles the smallest multiple of 128 that fits both the longest of the 50 tokenized prompts plus 4,000 and the longest full calibration example, including its supervised answer. For step 6,400, all 50 original prompts and token IDs were reproduced from the compact template. The longest has 967 tokens. The 32 receipt-selected GPT30K calibration rows reach 2,501 tokens including their supervised answers. This selects 4,992 slots, 39.1% fewer than the 8,192-slot build. Other checkpoints can require a different size. The bound training context must accommodate the final size. Read `compiled_cache_length` in `export.json` for the resulting static capacity and use that value for the Android engine. An application with longer inputs can request an explicit larger multiple of 128 at export. Omitting the option selects 8,192.
 
 The GenUI reference app also requests 4,000 new tokens for Stage 3 when NPU is selected. Its model-specific context and output limits still apply.
 
@@ -82,3 +83,5 @@ done
 The device first runs a separate one-token weather check and compares the returned text with the checkpoint's detokenized first token. A mismatch stops the run and saves the observed text and native log. The scored Bixby50 run then starts fresh sessions with the 4,000-token budget. Read `aggregate_metrics.json` for the v5.4 score and latency, `scored_predictions.jsonl` for per-source scores and `predictions.jsonl` for raw completions and timings. Latency runs from native prefill through decode. The evaluator checks exact device/host prompt IDs, compiled Qualcomm dispatch in both prefill and decode, and the loaded Qualcomm dispatch and HTP runtime in the Android process. The phone caches each model by SHA-256.
 
 After scoring all 50, the evaluator writes `native_quality_vs_host.json` with each smoke case's first differing text position and both raw scores. A strict-validity regression or a loss greater than five points on a smoke case against the host W8/A16 graph or its recorded GPU control fails the device check. The full Bixby50 results remain available.
+
+For the step-6,400 270M checkpoint and its frozen prompts, the device evaluator also writes `native_bixby50_vs_gpu.json`. It requires at least 37 strict-valid raw outputs and a mean raw v5.4 score within five points below the 67.8061 Flip8 W8 GPU baseline. Both requirements apply across all 50 cases. [Same-checkpoint GPU evidence](../../GenUICraft/validation/20261203_flip8_270m_cool_comparison/README.md)

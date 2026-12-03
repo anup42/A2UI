@@ -127,7 +127,7 @@ internal class GenUiSdkDemoViewModel(application: Application) : AndroidViewMode
         streamingRenderingForRun: Boolean = true,
         gemma270AcceleratorForRun: String = "CPU",
         // Injectable provider keeps lifecycle tests independent of network or native model timing.
-        providerFactory: () -> GenUiProvider = {
+        providerFactory: suspend () -> GenUiProvider = {
             createSdkDemoProvider(
                 getApplication<Application>(),
                 e2bModelChoiceForRun, modelPathForRun, metricsForRun, mtpForRun, gpuPrecisionForRun,
@@ -413,7 +413,7 @@ internal class GenUiSdkDemoViewModel(application: Application) : AndroidViewMode
     }
 }
 
-internal fun createSdkDemoProvider(
+internal suspend fun createSdkDemoProvider(
     context: android.content.Context,
     e2bModelChoiceForRun: E2bModelChoice,
     modelPathForRun: String,
@@ -424,6 +424,8 @@ internal fun createSdkDemoProvider(
 ): GenUiProvider = if (e2bModelChoiceForRun == E2bModelChoice.TRAINED_GEMMA3_270M) {
     if (gemma270AcceleratorForRun == HEXAGON_ACCELERATOR) {
         HexagonGemma270Provider(context, java.io.File(modelPathForRun), metricsForRun)
+    } else if (withContext(Dispatchers.IO) { isStep6400PortableModel(java.io.File(modelPathForRun)) }) {
+        Step6400LiteRtProvider(context, modelPathForRun, metricsForRun, gemma270AcceleratorForRun)
     } else Gemma270MProvider(GenUiModelProfiles.trainedGemma270M(
         modelPathForRun, enableMetrics = metricsForRun, accelerator = gemma270AcceleratorForRun,
     ))

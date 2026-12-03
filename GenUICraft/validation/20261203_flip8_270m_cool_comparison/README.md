@@ -23,6 +23,8 @@ GGUF on CPU had the fastest decode (144.5 tokens/s) and the highest score after 
 
 ## Natural Bixby response speed
 
+The fixed-length LiteRT-LM test above suppresses stop tokens. A controlled Flip8 follow-up on an identical weather prefix measured **30.47 tokens/s with suppression and 50.62 with normal stopping** on GPU. Use the natural-response table below for application comparisons. [Sampler experiment and checkpoint replay](../20261203_flip8_270m_litert_diagnosis/README.md)
+
 For each backend, this subset includes only prompts freshly measured in both formats, starting at or below 38.3 °C skin, with no cooling pause and thermal status 0 throughout. Each format generated a natural answer and could stop at a different length. The medians describe these matched prompts. Longer requests that needed cooling are represented in the quality scores and in the individual timing records.
 
 | Backend | Matched cases | GGUF median decode tok/s | LiteRT-LM median decode tok/s | GGUF median response | LiteRT-LM median response |
